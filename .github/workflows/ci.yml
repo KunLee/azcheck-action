@@ -1,0 +1,32 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Shellcheck
+        run: shellcheck scripts/ci-install-bicep.sh
+
+      - name: Install Bicep CLI
+        run: scripts/ci-install-bicep.sh
+
+      - name: Lint and unit tests
+        run: npm run lint && npm test
+
+      - name: Self-test against a mocked API
+        run: |
+          export PATH="${HOME}/.azcheck:${PATH}"
+          node test/mocked-api.js

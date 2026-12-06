@@ -1,0 +1,4 @@
+node_modules/
+azcheck.sarif
+*.log
+.DS_Store

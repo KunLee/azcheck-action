@@ -1,0 +1,923 @@
+'use strict';
+
+const fs = require('fs/promises');
+const fsSync = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
+
+const BICEP_VERSION = '0.49.2';
+const DEFAULT_PATH = '**/*.bicep,**/azuredeploy.json';
+const DEFAULT_HOST = 'azcheck.p.rapidapi.com';
+const DEFAULT_SARIF = 'azcheck.sarif';
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const SARIF_SCHEMA = 'https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json';
+const FAIL_LEVELS = ['none', 'low', 'medium', 'high', 'critical'];
+const SEVERITY_RANK = { low: 1, medium: 2, high: 3, critical: 4 };
+
+class CheckError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.name = 'CheckError';
+    this.status = status;
+  }
+}
+
+function workflowEscape(value) {
+  return String(value).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+}
+
+function redact(text, secret) {
+  if (!secret) return String(text);
+  return String(text).split(secret).join('***');
+}
+
+function maskSecret(secret) {
+  console.log(`::add-mask::${workflowEscape(secret)}`);
+}
+
+function createLogger(secret) {
+  const command = (text) => workflowEscape(redact(text, secret).replace(/\s+/g, ' ').trim());
+  return {
+    info(text) {
+      console.log(redact(String(text), secret));
+    },
+    warn(text) {
+      console.log(`::warning::${command(text)}`);
+    },
+    error(text) {
+      console.log(`::error::${command(text)}`);
+    },
+  };
+}
+
+function input(env, name) {
+  const key = `INPUT_${name.toUpperCase().replace(/-/g, '_')}`;
+  if (env[key] === undefined || env[key] === null) return '';
+  return String(env[key]);
+}
+
+function normalizeRel(value) {
+  return String(value).trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+/g, '/');
+}
+
+function splitList(value) {
+  return String(value)
+    .split(/[\n,]/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+function stripBom(text) {
+  const value = String(text);
+  return value.charCodeAt(0) === 0xfeff ? value.slice(1) : value;
+}
+
+function hasWildcard(pattern) {
+  return pattern.includes('*') || pattern.includes('?');
+}
+
+function matchPart(text, pattern) {
+  function walk(textIndex, patternIndex) {
+    if (patternIndex === pattern.length) return textIndex === text.length;
+    if (pattern[patternIndex] === '*') {
+      for (let index = textIndex; index <= text.length; index += 1) {
+        if (walk(index, patternIndex + 1)) return true;
+      }
+      return false;
+    }
+    if (textIndex === text.length) return false;
+    if (pattern[patternIndex] === '?' || pattern[patternIndex] === text[textIndex]) {
+      return walk(textIndex + 1, patternIndex + 1);
+    }
+    return false;
+  }
+  return walk(0, 0);
+}
+
+function matchSegs(segments, patterns) {
+  if (patterns.length === 0) return segments.length === 0;
+  if (patterns[0] === '**') {
+    if (matchSegs(segments, patterns.slice(1))) return true;
+    if (segments.length === 0) return false;
+    return matchSegs(segments.slice(1), patterns);
+  }
+  if (segments.length === 0) return false;
+  if (!matchPart(segments[0], patterns[0])) return false;
+  return matchSegs(segments.slice(1), patterns.slice(1));
+}
+
+function matchGlob(rel, pattern) {
+  const normalized = normalizeRel(rel);
+  const glob = normalizeRel(pattern);
+  if (!glob) return false;
+  return matchSegs(
+    normalized.split('/').filter(Boolean),
+    glob.split('/').filter(Boolean),
+  );
+}
+
+function stemOf(rel) {
+  const base = path.posix.basename(normalizeRel(rel));
+  const lower = base.toLowerCase();
+  if (lower.endsWith('.bicepparam')) return base.slice(0, -'.bicepparam'.length);
+  if (lower.endsWith('.parameters.json')) return base.slice(0, -'.parameters.json'.length);
+  if (lower.endsWith('.bicep')) return base.slice(0, -'.bicep'.length);
+  if (lower.endsWith('.json')) return base.slice(0, -'.json'.length);
+  return base;
+}
+
+function schemaFromHead(head) {
+  const match = String(head).match(/"\$schema"\s*:\s*"([^"]+)"/);
+  return match ? match[1] : '';
+}
+
+function classify(rel, head) {
+  const base = path.posix.basename(rel).toLowerCase();
+  if (base.endsWith('.bicepparam')) return 'parameters';
+  if (base.endsWith('.bicep')) return 'bicep';
+  if (!base.endsWith('.json')) return 'other';
+  const schema = schemaFromHead(head);
+  if (/deploymentparameters/i.test(schema) || base.endsWith('.parameters.json')) return 'parameters';
+  if (/deploymenttemplate/i.test(schema) || base === 'azuredeploy.json') return 'arm';
+  return 'json';
+}
+
+function looksLikeSubmission(text) {
+  let doc;
+  try {
+    doc = JSON.parse(stripBom(text));
+  } catch {
+    return false;
+  }
+  if (Array.isArray(doc)) return doc.every((item) => item && typeof item === 'object');
+  if (!doc || typeof doc !== 'object') return false;
+  if (Array.isArray(doc.resources) || doc.template || (doc.type && doc.apiVersion)) return true;
+  return typeof doc.$schema === 'string' && /deploymenttemplate/i.test(doc.$schema);
+}
+
+function toRel(root, full) {
+  const rel = path.relative(root, full);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  return rel.split(path.sep).join('/');
+}
+
+async function readHead(full, bytes = 65536) {
+  const handle = await fs.open(full, 'r');
+  try {
+    const buffer = Buffer.alloc(bytes);
+    const { bytesRead } = await handle.read(buffer, 0, bytes, 0);
+    return stripBom(buffer.subarray(0, bytesRead).toString('utf8'));
+  } finally {
+    await handle.close();
+  }
+}
+
+async function listFiles(root) {
+  const found = [];
+  async function walk(dir) {
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name === '.git' || entry.name === 'node_modules') continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) await walk(full);
+      else if (entry.isFile()) found.push(full);
+    }
+  }
+  await walk(root);
+  return found;
+}
+
+async function discoverTemplates(workspace, pathInput) {
+  const input = String(pathInput || '').trim() || DEFAULT_PATH;
+  const patterns = splitList(input);
+  if (patterns.length === 0) throw new Error('path did not include any glob.');
+  const schemaScan = input === DEFAULT_PATH;
+  const templates = [];
+  const parameterFiles = [];
+  const notices = [];
+  for (const full of await listFiles(workspace)) {
+    const rel = toRel(workspace, full);
+    if (!rel) continue;
+    const [stat, head] = await Promise.all([fs.stat(full), readHead(full)]);
+    const kind = classify(rel, head);
+    if (kind === 'parameters') {
+      parameterFiles.push(rel);
+      continue;
+    }
+    if (kind === 'other') continue;
+    const matched = patterns.some((pattern) => matchGlob(rel, pattern));
+    const exact = patterns.find((pattern) => matchGlob(rel, pattern) && !hasWildcard(pattern));
+    let include = false;
+    if (kind === 'bicep' && matched) include = true;
+    else if (kind === 'arm' && (matched || schemaScan)) include = true;
+    else if (exact) {
+      if (stat.size > MAX_BODY_BYTES) include = true;
+      else include = looksLikeSubmission(await fs.readFile(full, 'utf8'));
+      if (!include) notices.push(`${rel} is not an ARM template, compiled Bicep JSON, or resource array.`);
+    }
+    if (!include) continue;
+    const skip = stat.size > MAX_BODY_BYTES
+      ? `file is ${stat.size} bytes, over the 2 MB limit`
+      : null;
+    templates.push({ rel, full, kind, skip });
+  }
+  templates.sort((left, right) => left.rel.localeCompare(right.rel));
+  parameterFiles.sort((left, right) => left.localeCompare(right));
+  return { templates, parameterFiles, notices };
+}
+
+function parseParametersSpec(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return { mode: 'sidecar' };
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith('#'));
+  if (lines.length === 0) return { mode: 'sidecar' };
+  if (lines.some((line) => line.includes('='))) {
+    const map = new Map();
+    for (const line of lines) {
+      const index = line.indexOf('=');
+      if (index === -1) throw new Error(`parameters-file line is missing '=': ${line}`);
+      const template = normalizeRel(line.slice(0, index));
+      const parameters = normalizeRel(line.slice(index + 1));
+      if (!template || !parameters) throw new Error(`parameters-file mapping is incomplete: ${line}`);
+      map.set(template, parameters);
+    }
+    return { mode: 'map', map };
+  }
+  if (lines.length === 1 && !hasWildcard(lines[0])) return { mode: 'one', file: normalizeRel(lines[0]) };
+  return { mode: 'globs', patterns: lines.map(normalizeRel) };
+}
+
+async function fileExists(full) {
+  try {
+    await fs.access(full);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function sidecarFor(workspace, templateRel) {
+  const dir = path.posix.dirname(templateRel);
+  const prefix = dir === '.' ? '' : `${dir}/`;
+  const stem = stemOf(templateRel);
+  const names = templateRel.toLowerCase().endsWith('.bicep')
+    ? [`${stem}.bicepparam`, `${stem}.parameters.json`]
+    : [`${stem}.parameters.json`, `${stem}.bicepparam`];
+  for (const name of names) {
+    const rel = `${prefix}${name}`;
+    if (await fileExists(path.resolve(workspace, rel))) return rel;
+  }
+  return null;
+}
+
+function sameStem(templateRel, parameterRel) {
+  return path.posix.dirname(templateRel) === path.posix.dirname(parameterRel)
+    && stemOf(templateRel) === stemOf(parameterRel);
+}
+
+function preferParameter(templateRel, candidates) {
+  if (candidates.length <= 1) return candidates[0] || null;
+  const suffix = templateRel.toLowerCase().endsWith('.bicep') ? '.bicepparam' : '.parameters.json';
+  const preferred = candidates.filter((rel) => rel.toLowerCase().endsWith(suffix));
+  if (preferred.length === 1) return preferred[0];
+  throw new Error(`Multiple parameter files match ${templateRel}: ${candidates.join(', ')}`);
+}
+
+async function resolveParameterPaths({ workspace, templates, parameterFiles, spec }) {
+  if (spec.mode === 'one') {
+    if (!(await fileExists(path.resolve(workspace, spec.file)))) {
+      throw new Error(`parameters-file was not found: ${spec.file}`);
+    }
+    return templates.map((template) => ({ template, parameters: spec.file }));
+  }
+  if (spec.mode === 'map') {
+    const pairs = [];
+    for (const template of templates) {
+      if (spec.map.has(template.rel)) {
+        const parameters = spec.map.get(template.rel);
+        if (!(await fileExists(path.resolve(workspace, parameters)))) {
+          throw new Error(`parameters file for ${template.rel} was not found: ${parameters}`);
+        }
+        pairs.push({ template, parameters });
+      } else {
+        pairs.push({ template, parameters: await sidecarFor(workspace, template.rel) });
+      }
+    }
+    return pairs;
+  }
+  if (spec.mode === 'globs') {
+    const matched = parameterFiles.filter((rel) => spec.patterns.some((pattern) => matchGlob(rel, pattern)));
+    return templates.map((template) => ({
+      template,
+      parameters: preferParameter(template.rel, matched.filter((rel) => sameStem(template.rel, rel))),
+    }));
+  }
+  const pairs = [];
+  for (const template of templates) {
+    pairs.push({ template, parameters: await sidecarFor(workspace, template.rel) });
+  }
+  return pairs;
+}
+
+function buildRequestBody(templateText, parametersText) {
+  const template = JSON.parse(stripBom(templateText));
+  if (!parametersText) return JSON.stringify(template);
+  const parameters = JSON.parse(stripBom(parametersText));
+  if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)) {
+    throw new Error('parameters file must be a JSON object in ARM parameters-file shape.');
+  }
+  return JSON.stringify({ template, parameters });
+}
+
+function isValidArtifactUri(uri) {
+  if (!uri || uri.length > 260) return false;
+  if (uri.startsWith('/') || uri.includes('..') || uri.includes(':') || uri.includes('\\')) return false;
+  return ![...uri].some((character) => character.charCodeAt(0) < 32);
+}
+
+function parseRetryAfter(header, now = Date.now()) {
+  if (header === undefined || header === null) return null;
+  const text = String(header).trim();
+  if (!text) return null;
+  if (/^\d+(\.\d+)?$/.test(text)) return Math.round(Number(text) * 1000);
+  const when = Date.parse(text);
+  if (Number.isNaN(when)) return null;
+  return Math.max(0, when - now);
+}
+
+function problemMessage(status, text) {
+  const trimmed = stripBom(text || '').trim();
+  try {
+    const doc = JSON.parse(trimmed);
+    const detail = doc.detail || doc.message || doc.title || '';
+    const code = doc.error ? ` ${doc.error}` : '';
+    const requestId = doc.requestId ? ` requestId=${doc.requestId}` : '';
+    return `HTTP ${status}${code}: ${detail}${requestId}`.trim();
+  } catch {
+    return `HTTP ${status}: ${trimmed.slice(0, 400)}`;
+  }
+}
+
+function checkUrl(origin, format, artifactUri) {
+  const url = new URL('/v1/check', `${origin.replace(/\/+$/, '')}/`);
+  url.searchParams.set('format', format);
+  if (artifactUri) url.searchParams.set('artifactUri', artifactUri);
+  return url.toString();
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+async function postCheck({
+  origin,
+  host,
+  key,
+  body,
+  format,
+  artifactUri,
+  fetchImpl = globalThis.fetch,
+  sleepImpl = sleep,
+  maxAttempts = 5,
+}) {
+  if (artifactUri && !isValidArtifactUri(artifactUri)) {
+    throw new CheckError(`artifactUri must be a relative file path such as infra/main.bicep. Received ${artifactUri}.`, 400);
+  }
+  const url = checkUrl(origin, format, artifactUri);
+  let backoff = 1000;
+  let lastError = `HTTP 429: azcheck did not accept the template.`;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    let response;
+    try {
+      response = await fetchImpl(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-RapidAPI-Key': key,
+          'X-RapidAPI-Host': host,
+        },
+        body,
+        // Do not follow redirects. A redirect would resend X-RapidAPI-Key to another host.
+        redirect: 'error',
+        signal: AbortSignal.timeout(120000),
+      });
+    } catch (err) {
+      throw new CheckError(`azcheck request failed: ${err.name || 'Error'} ${err.message || ''}`.trim(), 0);
+    }
+    const text = await response.text();
+    if (response.status === 429 || response.status === 503) {
+      lastError = problemMessage(response.status, text);
+      if (attempt === maxAttempts) break;
+      const parsed = parseRetryAfter(response.headers.get('retry-after'));
+      const wait = Math.min(parsed === null ? backoff : parsed, 60000);
+      await sleepImpl(wait);
+      backoff = Math.min(backoff * 2, 60000);
+      continue;
+    }
+    if (response.status < 200 || response.status >= 300) {
+      throw new CheckError(problemMessage(response.status, text), response.status);
+    }
+    try {
+      return JSON.parse(stripBom(text));
+    } catch {
+      throw new CheckError(`azcheck returned HTTP ${response.status} but the body was not JSON.`, response.status);
+    }
+  }
+  throw new CheckError(`${lastError} Gave up after ${maxAttempts} attempts.`, 429);
+}
+
+function rewriteSarifUris(sarif, uri) {
+  const copy = JSON.parse(JSON.stringify(sarif));
+  const point = (location) => {
+    if (!location || typeof location !== 'object') return;
+    if (!location.physicalLocation) location.physicalLocation = {};
+    if (!location.physicalLocation.artifactLocation) location.physicalLocation.artifactLocation = {};
+    location.physicalLocation.artifactLocation.uri = uri;
+    if (!location.physicalLocation.region) location.physicalLocation.region = { startLine: 1 };
+  };
+  for (const run of copy.runs || []) {
+    for (const result of run.results || []) {
+      if (!Array.isArray(result.locations) || result.locations.length === 0) {
+        result.locations = [{ physicalLocation: { artifactLocation: { uri }, region: { startLine: 1 } } }];
+      } else {
+        for (const location of result.locations) point(location);
+      }
+      for (const location of result.relatedLocations || []) point(location);
+    }
+    for (const artifact of run.artifacts || []) {
+      if (artifact.location) artifact.location.uri = uri;
+    }
+  }
+  return copy;
+}
+
+function mergeSarif(parts) {
+  if (!parts.length) {
+    return {
+      $schema: SARIF_SCHEMA,
+      version: '2.1.0',
+      runs: [{ tool: { driver: { name: 'azcheck-api', rules: [] } }, results: [] }],
+    };
+  }
+  const rules = [];
+  const seen = new Set();
+  const results = [];
+  let driver = { name: 'azcheck-api' };
+  let capturedDriver = false;
+  let schema = SARIF_SCHEMA;
+  for (const part of parts) {
+    if (part.sarif && part.sarif.$schema) schema = part.sarif.$schema;
+    for (const run of (part.sarif && part.sarif.runs) || []) {
+      const runDriver = run.tool && run.tool.driver;
+      if (runDriver && !capturedDriver) {
+        driver = { ...runDriver };
+        capturedDriver = true;
+      }
+      for (const rule of (runDriver && runDriver.rules) || []) {
+        if (!rule || !rule.id || seen.has(rule.id)) continue;
+        seen.add(rule.id);
+        rules.push(rule);
+      }
+      for (const result of run.results || []) results.push(result);
+    }
+  }
+  return {
+    $schema: schema,
+    version: '2.1.0',
+    runs: [{ tool: { driver: { ...driver, rules } }, results }],
+  };
+}
+
+function severityCount(bySeverity, name) {
+  if (!bySeverity || typeof bySeverity !== 'object') return 0;
+  if (typeof bySeverity[name] === 'number') return bySeverity[name];
+  const key = Object.keys(bySeverity).find((candidate) => candidate.toLowerCase() === name);
+  return key ? Number(bySeverity[key]) || 0 : 0;
+}
+
+function findingCountOf(summary) {
+  if (summary && Number.isFinite(Number(summary.findingCount))) return Number(summary.findingCount);
+  return ['critical', 'high', 'medium', 'low', 'info']
+    .reduce((total, name) => total + severityCount(summary && summary.bySeverity, name), 0);
+}
+
+function severityAtOrAbove(summary, failOn) {
+  const minimum = SEVERITY_RANK[failOn];
+  return Object.entries(SEVERITY_RANK).some(([name, rank]) => (
+    rank >= minimum && severityCount(summary && summary.bySeverity, name) > 0
+  ));
+}
+
+function parseMinScore(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return null;
+  if (!/^\d+$/.test(text) || Number(text) > 100) {
+    throw new Error(`min-score must be an integer from 0 to 100. Received ${text}.`);
+  }
+  return Number(text);
+}
+
+function parseFailOn(raw) {
+  const text = String(raw ?? '').trim().toLowerCase() || 'high';
+  if (!FAIL_LEVELS.includes(text)) {
+    throw new Error(`fail-on must be none, low, medium, high, or critical. Received ${raw}.`);
+  }
+  return text;
+}
+
+function gateFailures({ failOn, minScore, scanned }) {
+  const reasons = [];
+  if (failOn !== 'none') {
+    const offending = scanned.filter((file) => severityAtOrAbove(file.summary, failOn));
+    if (offending.length > 0) {
+      reasons.push(`${offending.length} template(s) have findings at or above ${failOn}`);
+    }
+  }
+  if (minScore !== null) {
+    if (scanned.length === 0) {
+      reasons.push(`min-score is ${minScore} but no template was scanned`);
+    } else {
+      const lowest = Math.min(...scanned.map((file) => file.complianceScore));
+      if (lowest < minScore) reasons.push(`lowest compliance score ${lowest} is below min-score ${minScore}`);
+    }
+  }
+  return reasons;
+}
+
+function markdownCell(value) {
+  return String(value).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+}
+
+function renderSummary({ scanned, skipped, errors }) {
+  const lines = ['### azcheck', ''];
+  if (scanned.length === 0) {
+    lines.push('No templates were scanned.', '');
+  } else {
+    lines.push('| File | Compliance | Governance | Critical | High | Medium | Low | Info |');
+    lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+    for (const file of scanned) {
+      const by = file.summary.bySeverity || {};
+      lines.push(`| ${markdownCell(file.rel)} | ${file.complianceScore} | ${file.governanceScore} | ${severityCount(by, 'critical')} | ${severityCount(by, 'high')} | ${severityCount(by, 'medium')} | ${severityCount(by, 'low')} | ${severityCount(by, 'info')} |`);
+    }
+    lines.push('');
+  }
+  if (skipped.length > 0) {
+    lines.push('#### Skipped', '', '| File | Reason |', '| --- | --- |');
+    for (const file of skipped) lines.push(`| ${markdownCell(file.rel)} | ${markdownCell(file.reason)} |`);
+    lines.push('');
+  }
+  if (errors.length > 0) {
+    lines.push('#### Errors', '', '| File | Error |', '| --- | --- |');
+    for (const file of errors) lines.push(`| ${markdownCell(file.rel)} | ${markdownCell(file.message)} |`);
+    lines.push('');
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+function bicepAssetName({ platform, arch, musl }) {
+  if (platform === 'linux' && arch === 'arm64') return 'bicep-linux-arm64';
+  if (platform === 'linux' && musl) return 'bicep-linux-musl-x64';
+  if (platform === 'linux') return 'bicep-linux-x64';
+  if (platform === 'darwin' && arch === 'arm64') return 'bicep-osx-arm64';
+  if (platform === 'darwin') return 'bicep-osx-x64';
+  if (platform === 'win32' && arch === 'arm64') return 'bicep-win-arm64.exe';
+  if (platform === 'win32') return 'bicep-win-x64.exe';
+  throw new Error(`No Bicep CLI build is published for ${platform}/${arch}. Install bicep or Azure CLI and retry.`);
+}
+
+function detectMusl() {
+  return fsSync.existsSync('/lib/ld-musl-x86_64.so.1') || fsSync.existsSync('/lib/ld-musl-aarch64.so.1');
+}
+
+function runProcess(command, args) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let stdout = '';
+    let stderr = '';
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    let child;
+    try {
+      child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (err) {
+      finish({ code: 127, stdout: '', stderr: err.message });
+      return;
+    }
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+      if (stdout.length > 6 * 1024 * 1024) child.kill();
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+    });
+    child.on('error', (err) => finish({ code: 127, stdout, stderr: `${stderr}${err.message}` }));
+    child.on('close', (code) => finish({ code: code === null ? 1 : code, stdout, stderr }));
+  });
+}
+
+function extractJson(text) {
+  const cleaned = stripBom(text).trim();
+  const start = cleaned.search(/[[{]/);
+  if (start < 0) throw new Error('Bicep produced no JSON.');
+  const slice = cleaned.slice(start);
+  JSON.parse(slice);
+  return slice;
+}
+
+function compileArgs(tool, file, mode, outfile) {
+  if (mode === 'params') {
+    return tool.kind === 'az'
+      ? ['bicep', 'build-params', '--file', file, '--outfile', outfile]
+      : ['build-params', file, '--outfile', outfile];
+  }
+  return tool.kind === 'az'
+    ? ['bicep', 'build', '--file', file, '--stdout']
+    : ['build', file, '--stdout'];
+}
+
+async function compileWith(tool, file, mode) {
+  const temp = mode === 'params' ? await fs.mkdtemp(path.join(os.tmpdir(), 'azcheck-params-')) : null;
+  const outfile = temp ? path.join(temp, 'params.json') : null;
+  try {
+    const result = await tool.spawn(tool.command, compileArgs(tool, file, mode, outfile));
+    if (result.code !== 0) {
+      const detail = (result.stderr || result.stdout || '').trim().slice(0, 800);
+      throw new Error(`bicep ${mode === 'params' ? 'build-params' : 'build'} failed for ${file}${detail ? `: ${detail}` : ''}`);
+    }
+    return extractJson(mode === 'params' ? await fs.readFile(outfile, 'utf8') : result.stdout);
+  } finally {
+    if (temp) await fs.rm(temp, { recursive: true, force: true });
+  }
+}
+
+async function ensureBicep(env, deps = {}) {
+  const spawnImpl = deps.spawn || runProcess;
+  const fetchImpl = deps.fetch || globalThis.fetch;
+  const probe = deps.probe || (async (command, args) => (await spawnImpl(command, args)).code === 0);
+  if (await probe('bicep', ['--version'])) return { command: 'bicep', kind: 'bicep', spawn: spawnImpl };
+  if (await probe('az', ['bicep', 'version'])) return { command: 'az', kind: 'az', spawn: spawnImpl };
+  if (await probe('az', ['version'])) {
+    const installed = await spawnImpl('az', ['bicep', 'install']);
+    if (installed.code === 0 && await probe('az', ['bicep', 'version'])) {
+      return { command: 'az', kind: 'az', spawn: spawnImpl };
+    }
+  }
+  const command = await downloadBicep(env, fetchImpl, deps, spawnImpl);
+  const version = await spawnImpl(command, ['--version']);
+  if (version.code !== 0) {
+    throw new Error(`Downloaded Bicep CLI could not be executed: ${(version.stderr || '').trim()}`);
+  }
+  return { command, kind: 'bicep', spawn: spawnImpl };
+}
+
+async function downloadBicep(env, fetchImpl, deps, spawnImpl) {
+  const platform = deps.platform || process.platform;
+  const arch = deps.arch || process.arch;
+  const musl = deps.musl === undefined ? detectMusl() : deps.musl;
+  const asset = bicepAssetName({ platform, arch, musl });
+  const dir = path.join(env.RUNNER_TEMP || os.tmpdir(), 'azcheck-bicep');
+  await fs.mkdir(dir, { recursive: true });
+  const bin = path.join(dir, platform === 'win32' ? 'bicep.exe' : 'bicep');
+  if (fsSync.existsSync(bin)) {
+    const existing = await spawnImpl(bin, ['--version']);
+    if (existing.code === 0) return bin;
+  }
+  const url = `https://github.com/Azure/bicep/releases/download/v${BICEP_VERSION}/${asset}`;
+  const response = await fetchImpl(url);
+  if (!response.ok) throw new Error(`Could not download Bicep CLI ${BICEP_VERSION} (${response.status}).`);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const partial = `${bin}.partial`;
+  await fs.writeFile(partial, bytes);
+  if (platform !== 'win32') await fs.chmod(partial, 0o755);
+  await fs.rename(partial, bin);
+  return bin;
+}
+
+function apiOrigin(host, env) {
+  const override = String(env.AZCHECK_API_BASE || '').trim().replace(/\/+$/, '');
+  if (override) {
+    if (!/^https?:\/\//i.test(override)) throw new Error('AZCHECK_API_BASE must be an http or https origin.');
+    return override;
+  }
+  return `https://${host}`;
+}
+
+function normalizeHost(raw) {
+  let host = String(raw || '').trim() || DEFAULT_HOST;
+  host = host.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  if (!host || host.includes('/') || /\s/.test(host)) {
+    throw new Error('api-host must be a hostname such as azcheck.p.rapidapi.com.');
+  }
+  return host;
+}
+
+function insideWorkspace(workspace, rel, label) {
+  const normalized = normalizeRel(rel);
+  if (!normalized || normalized === '.' || normalized.endsWith('/')) {
+    throw new Error(`${label} must be a repo-relative file path.`);
+  }
+  if (normalized.startsWith('/') || normalized.split('/').includes('..') || /^[A-Za-z]:/.test(normalized)) {
+    throw new Error(`${label} must stay inside the repository. Received ${rel}.`);
+  }
+  const full = path.resolve(workspace, normalized);
+  const relative = path.relative(path.resolve(workspace), full);
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+    throw new Error(`${label} must stay inside the repository.`);
+  }
+  return { rel: normalized, full };
+}
+
+function scoreOf(summary, name) {
+  const value = summary && summary[name];
+  return Number.isFinite(Number(value)) ? Number(value) : 0;
+}
+
+async function run(env = process.env, deps = {}) {
+  const key = input(env, 'rapidapi-key').trim();
+  if (!key) throw new Error('Input rapidapi-key is required.');
+  if (/[\r\n]/.test(key) || key.includes('::')) throw new Error('rapidapi-key contains unsupported characters.');
+  maskSecret(key);
+  const log = createLogger(key);
+  try {
+    return await scan(env, deps, key, log);
+  } catch (err) {
+    log.error(err.message || String(err));
+    return 1;
+  }
+}
+
+async function scan(env, deps, key, log) {
+  const workspace = path.resolve(env.GITHUB_WORKSPACE || process.cwd());
+  const host = normalizeHost(input(env, 'api-host') || DEFAULT_HOST);
+  const origin = apiOrigin(host, env);
+  const failOn = parseFailOn(input(env, 'fail-on') || 'high');
+  const minScore = parseMinScore(input(env, 'min-score'));
+  const sarifTarget = insideWorkspace(workspace, input(env, 'sarif-file') || DEFAULT_SARIF, 'sarif-file');
+  const pathInput = input(env, 'path') || DEFAULT_PATH;
+  const parameterSpec = parseParametersSpec(input(env, 'parameters-file'));
+  const discovered = await discoverTemplates(workspace, pathInput);
+  for (const notice of discovered.notices) log.warn(notice);
+  const pairs = await resolveParameterPaths({
+    workspace,
+    templates: discovered.templates,
+    parameterFiles: discovered.parameterFiles,
+    spec: parameterSpec,
+  });
+  const needsBicep = pairs.some((pair) => (
+    pair.template.kind === 'bicep' || (pair.parameters && pair.parameters.toLowerCase().endsWith('.bicepparam'))
+  ) && !pair.template.skip);
+  const tool = needsBicep ? await ensureBicep(env, deps) : null;
+  if (tool) {
+    const version = await tool.spawn(tool.command, tool.kind === 'az' ? ['bicep', 'version'] : ['--version']);
+    log.info(`Using ${tool.kind === 'az' ? 'az bicep' : 'bicep'} ${(version.stdout || '').trim().split('\n')[0]}`);
+  }
+
+  const scanned = [];
+  const skipped = [];
+  const errors = [];
+  const sarifParts = [];
+  const parameterCache = new Map();
+  let stop = false;
+  for (const pair of pairs) {
+    if (stop) break;
+    if (pair.template.skip) {
+      skipped.push({ rel: pair.template.rel, reason: pair.template.skip });
+      log.warn(`${pair.template.rel}: ${pair.template.skip}`);
+      continue;
+    }
+    try {
+      const templateText = pair.template.kind === 'bicep'
+        ? await compileWith(tool, pair.template.full, 'template')
+        : await fs.readFile(pair.template.full, 'utf8');
+      let parametersText = null;
+      if (pair.parameters) {
+        if (!parameterCache.has(pair.parameters)) {
+          const full = path.resolve(workspace, pair.parameters);
+          const compiled = pair.parameters.toLowerCase().endsWith('.bicepparam')
+            ? await compileWith(tool, full, 'params')
+            : await fs.readFile(full, 'utf8');
+          parameterCache.set(pair.parameters, compiled);
+        }
+        parametersText = parameterCache.get(pair.parameters);
+      }
+      const body = buildRequestBody(templateText, parametersText);
+      const size = Buffer.byteLength(body, 'utf8');
+      if (size > MAX_BODY_BYTES) {
+        const reason = `request body is ${size} bytes, over the 2 MB limit`;
+        skipped.push({ rel: pair.template.rel, reason });
+        log.warn(`${pair.template.rel}: ${reason}`);
+        continue;
+      }
+      if (!isValidArtifactUri(pair.template.rel)) {
+        throw new Error(`Cannot use ${pair.template.rel} as a SARIF artifactUri. Keep the path relative, without '..' or a drive letter.`);
+      }
+      log.info(`Checking ${pair.template.rel}${pair.parameters ? ` with ${pair.parameters}` : ''}`);
+      const report = await postCheck({
+        origin, host, key, body, format: 'json', artifactUri: pair.template.rel, fetchImpl: deps.fetch, sleepImpl: deps.sleep,
+      });
+      const sarif = await postCheck({
+        origin, host, key, body, format: 'sarif', artifactUri: pair.template.rel, fetchImpl: deps.fetch, sleepImpl: deps.sleep,
+      });
+      if (!report || !report.summary
+        || !Number.isFinite(Number(report.summary.complianceScore))
+        || !Number.isFinite(Number(report.summary.governanceScore))) {
+        throw new Error('JSON report did not include summary.complianceScore and summary.governanceScore.');
+      }
+      const rewritten = rewriteSarifUris(sarif, pair.template.rel);
+      sarifParts.push({ rel: pair.template.rel, sarif: rewritten });
+      const row = {
+        rel: pair.template.rel,
+        summary: report.summary,
+        complianceScore: scoreOf(report.summary, 'complianceScore'),
+        governanceScore: scoreOf(report.summary, 'governanceScore'),
+        findings: findingCountOf(report.summary),
+      };
+      scanned.push(row);
+      const by = report.summary.bySeverity || {};
+      log.info(`${pair.template.rel} compliance=${row.complianceScore} governance=${row.governanceScore} critical=${severityCount(by, 'critical')} high=${severityCount(by, 'high')} medium=${severityCount(by, 'medium')} low=${severityCount(by, 'low')} info=${severityCount(by, 'info')}`);
+    } catch (err) {
+      const message = err.message || String(err);
+      errors.push({ rel: pair.template.rel, message });
+      log.error(`${pair.template.rel}: ${message}`);
+      if (err.status === 401 || err.status === 402 || err.status === 403 || err.status === 415) stop = true;
+    }
+  }
+
+  const merged = mergeSarif(sarifParts);
+  merged.runs[0].properties = {
+    azcheck: scanned.map((file) => ({
+      uri: file.rel,
+      complianceScore: file.complianceScore,
+      governanceScore: file.governanceScore,
+      findings: file.findings,
+    })),
+  };
+  await fs.mkdir(path.dirname(sarifTarget.full), { recursive: true });
+  await fs.writeFile(sarifTarget.full, `${JSON.stringify(merged, null, 2)}\n`);
+  const summary = renderSummary({ scanned, skipped, errors });
+  log.info(summary.trimEnd());
+  if (env.GITHUB_STEP_SUMMARY) await fs.appendFile(env.GITHUB_STEP_SUMMARY, summary);
+  const findings = scanned.reduce((total, file) => total + file.findings, 0);
+  const minCompliance = scanned.length
+    ? String(Math.min(...scanned.map((file) => file.complianceScore)))
+    : '';
+  await setOutput(env, 'sarif-file', sarifTarget.rel);
+  await setOutput(env, 'findings', String(findings));
+  await setOutput(env, 'min-compliance-score', minCompliance);
+  const reasons = [
+    ...errors.map((file) => `${file.rel}: ${file.message}`),
+    ...gateFailures({ failOn, minScore, scanned }),
+  ];
+  if (reasons.length === 0) return 0;
+  log.error(reasons.join('; '));
+  return 1;
+}
+
+async function setOutput(env, name, value) {
+  if (!env.GITHUB_OUTPUT) return;
+  await fs.appendFile(env.GITHUB_OUTPUT, `${name}=${String(value).replace(/\r?\n/g, ' ')}\n`);
+}
+
+module.exports = {
+  BICEP_VERSION,
+  DEFAULT_PATH,
+  DEFAULT_HOST,
+  MAX_BODY_BYTES,
+  CheckError,
+  bicepAssetName,
+  matchGlob,
+  parseParametersSpec,
+  discoverTemplates,
+  resolveParameterPaths,
+  buildRequestBody,
+  isValidArtifactUri,
+  rewriteSarifUris,
+  mergeSarif,
+  parseRetryAfter,
+  parseMinScore,
+  parseFailOn,
+  gateFailures,
+  postCheck,
+  checkUrl,
+  compileArgs,
+  extractJson,
+  ensureBicep,
+  run,
+  renderSummary,
+  severityCount,
+  redact,
+};

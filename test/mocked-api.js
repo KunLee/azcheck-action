@@ -1,0 +1,245 @@
+'use strict';
+
+const { spawn, spawnSync } = require('child_process');
+const fs = require('fs');
+const http = require('http');
+const os = require('os');
+const path = require('path');
+
+const root = path.join(__dirname, '..');
+const SECRET = 'test-rapidapi-key-should-not-leak';
+
+function copyFixtures(destination) {
+  fs.cpSync(path.join(root, 'test', 'fixtures'), destination, { recursive: true });
+  const header = '{"$schema":"https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#","contentVersion":"1.0.0.0","resources":[],"pad":"';
+  fs.writeFileSync(path.join(destination, 'big.json'), `${header}${'a'.repeat(2 * 1024 * 1024)}"}`);
+  fs.mkdirSync(path.join(destination, 'node_modules', 'pkg'), { recursive: true });
+  fs.writeFileSync(path.join(destination, 'node_modules', 'pkg', 'hidden.bicep'), "param name string = 'hidden'\n");
+}
+
+function sarifFor(artifactUri) {
+  const failing = artifactUri.endsWith('.bicep');
+  return {
+    $schema: 'https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json',
+    version: '2.1.0',
+    runs: [{
+      tool: {
+        driver: {
+          name: 'azcheck-api',
+          version: '0.2.0',
+          informationUri: 'https://rapidapi.com/KK-FrF6vHHgD/api/azcheck',
+          rules: failing ? [{ id: 'AZR-ST-005', shortDescription: { text: 'Public network access' } }] : [],
+        },
+      },
+      results: failing ? [{
+        ruleId: 'AZR-ST-005',
+        level: 'error',
+        message: { text: 'Storage allows public network access.' },
+        locations: [{
+          physicalLocation: {
+            artifactLocation: { uri: 'azure-template.json' },
+            region: { startLine: 1 },
+          },
+        }],
+      }] : [],
+    }],
+  };
+}
+
+function jsonFor(artifactUri) {
+  const failing = artifactUri.endsWith('.bicep');
+  return {
+    apiVersion: 'v1',
+    contractVersion: '1.1',
+    summary: {
+      complianceScore: failing ? 80 : 100,
+      governanceScore: failing ? 70 : 100,
+      findingCount: failing ? 1 : 0,
+      bySeverity: { critical: 0, high: failing ? 1 : 0, medium: 0, low: 0, info: 0 },
+    },
+  };
+}
+
+function startStub() {
+  const requests = [];
+  let hits = 0;
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      const url = new URL(req.url, 'http://127.0.0.1');
+      const record = {
+        method: req.method,
+        path: url.pathname,
+        format: url.searchParams.get('format'),
+        artifactUri: url.searchParams.get('artifactUri'),
+        host: req.headers['x-rapidapi-host'],
+        key: req.headers['x-rapidapi-key'],
+        contentType: req.headers['content-type'],
+        body: Buffer.concat(chunks).toString('utf8'),
+      };
+      requests.push(record);
+      hits += 1;
+      if (hits === 1) {
+        res.writeHead(429, { 'Content-Type': 'application/problem+json', 'Retry-After': '0' });
+        res.end(JSON.stringify({
+          type: 'https://azcheck.dev/problems/rate-limited',
+          title: 'Too Many Requests',
+          status: 429,
+          detail: 'slow down',
+          error: 'rate_limited',
+        }));
+        return;
+      }
+      if (url.pathname !== '/v1/check') {
+        res.writeHead(404, { 'Content-Type': 'application/problem+json' });
+        res.end(JSON.stringify({ detail: 'not found', error: 'not_found' }));
+        return;
+      }
+      const payload = record.format === 'sarif' ? sarifFor(record.artifactUri) : jsonFor(record.artifactUri);
+      res.writeHead(200, {
+        'Content-Type': record.format === 'sarif' ? 'application/sarif+json' : 'application/json',
+      });
+      res.end(JSON.stringify(payload));
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => {
+      resolve({ server, requests, port: server.address().port });
+    });
+  });
+}
+
+function bicepPath() {
+  const found = spawnSync('bicep', ['--version'], { encoding: 'utf8' });
+  if (found.status === 0) return null;
+  const candidates = ['/tmp/bicep-linux-x64', path.join(os.homedir(), '.azcheck', 'bicep')];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'azcheck-path-'));
+      fs.symlinkSync(candidate, path.join(bin, 'bicep'));
+      return bin;
+    }
+  }
+  return null;
+}
+
+function runAction(env) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [path.join(root, 'src', 'index.js')], {
+      cwd: root,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
+  });
+}
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+async function main() {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'azcheck-self-'));
+  copyFixtures(workspace);
+  const stub = await startStub();
+  const output = path.join(workspace, 'github-output.txt');
+  const summary = path.join(workspace, 'summary.md');
+  const extraPath = bicepPath();
+  const env = {
+    ...process.env,
+    INPUT_RAPIDAPI_KEY: SECRET,
+    INPUT_PATH: '**/*.bicep,**/azuredeploy.json',
+    INPUT_PARAMETERS_FILE: '',
+    INPUT_FAIL_ON: 'high',
+    INPUT_MIN_SCORE: '',
+    INPUT_SARIF_FILE: 'azcheck.sarif',
+    INPUT_API_HOST: 'azcheck.p.rapidapi.com',
+    AZCHECK_API_BASE: `http://127.0.0.1:${stub.port}`,
+    GITHUB_WORKSPACE: workspace,
+    GITHUB_OUTPUT: output,
+    GITHUB_STEP_SUMMARY: summary,
+    PATH: extraPath ? `${extraPath}${path.delimiter}${process.env.PATH}` : process.env.PATH,
+  };
+
+  try {
+    const first = await runAction(env);
+    const leaked = `${first.stdout}\n${first.stderr}`.split('\n')
+      .filter((line) => line.includes(SECRET) && !line.startsWith('::add-mask::'));
+    assert(leaked.length === 0, `API key was written outside the mask command:\n${leaked.join('\n')}`);
+    assert(first.stdout.includes('::add-mask::'), 'expected ::add-mask:: for the RapidAPI key');
+    assert(first.code === 1, `expected fail-on high to exit 1, got ${first.code}\n${first.stdout}\n${first.stderr}`);
+    assert(first.stdout.includes('over the 2 MB limit'), 'expected the oversized template to be skipped');
+    assert(!first.stdout.includes('stfromparam001'), 'parameter values must not be written to the log');
+    assert(!first.stdout.includes('supportsHttpsTrafficOnly'), 'template bodies must not be written to the log');
+
+    const sarif = JSON.parse(fs.readFileSync(path.join(workspace, 'azcheck.sarif'), 'utf8'));
+    const uris = [];
+    for (const result of sarif.runs[0].results) {
+      for (const location of result.locations || []) {
+        uris.push(location.physicalLocation.artifactLocation.uri);
+      }
+    }
+    assert(uris.includes('infra/main.bicep'), `SARIF did not point at the Bicep source: ${uris.join(', ')}`);
+    assert(!uris.includes('azure-template.json'), 'SARIF still uses the API default artifact uri');
+    assert(sarif.runs[0].results.some((result) => result.ruleId === 'AZR-ST-005'), 'expected the Bicep finding to be merged');
+
+    const summaryText = fs.readFileSync(summary, 'utf8');
+    assert(summaryText.includes('infra/main.bicep'), 'summary is missing the Bicep file');
+    assert(summaryText.includes('| 80 |'), 'summary is missing the compliance score');
+    assert(summaryText.includes('| 70 |'), 'summary is missing the governance score');
+    assert(!summaryText.includes(SECRET), 'summary contains the API key');
+    const outputText = fs.readFileSync(output, 'utf8');
+    assert(outputText.includes('findings=1'), outputText);
+    assert(outputText.includes('min-compliance-score=80'), outputText);
+    assert(!outputText.includes(SECRET), 'GITHUB_OUTPUT contains the API key');
+
+    assert(stub.requests.length === 7, `expected 1 retry plus 6 checks, got ${stub.requests.length}`);
+    const scanned = stub.requests.filter((request) => request.path === '/v1/check' && request.key === SECRET);
+    assert(scanned.length === 7, `expected every call to carry the key, got ${scanned.length}`);
+    for (const request of scanned) {
+      assert(request.method === 'POST', 'expected POST');
+      assert(request.host === 'azcheck.p.rapidapi.com', `unexpected host ${request.host}`);
+      assert(String(request.contentType).includes('application/json'), 'expected JSON content type');
+      assert(request.artifactUri, 'expected artifactUri on the check URL');
+    }
+    const bodies = new Map();
+    for (const request of scanned) {
+      if (request.format === 'json') bodies.set(request.artifactUri, JSON.parse(request.body));
+    }
+    const bicepBody = bodies.get('infra/main.bicep');
+    assert(bicepBody.template.resources[0].type === 'Microsoft.Storage/storageAccounts', 'Bicep was not compiled to ARM JSON');
+    assert(bicepBody.parameters.parameters.storageName.value === 'stfromparam001', 'bicepparam values were not sent');
+    const armBody = bodies.get('infra/azuredeploy.json');
+    assert(armBody.parameters.parameters.storageName.value === 'starmparam001', 'ARM parameters file was not sent');
+    assert(armBody.template.resources[0].type === 'Microsoft.Storage/storageAccounts', 'ARM template was not sent');
+    const appBody = bodies.get('nested/app.json');
+    assert(appBody.template === undefined, 'a template without parameters should be posted as the template itself');
+    assert(appBody.resources[0].type === 'Microsoft.KeyVault/vaults', 'schema-detected template was not sent');
+    assert(![...bodies.keys()].some((name) => name.includes('hidden.bicep') || name.endsWith('notes.json') || name.endsWith('big.json')), 'skipped files were sent');
+
+    fs.writeFileSync(output, '');
+    fs.writeFileSync(summary, '');
+    const scoreGate = await runAction({ ...env, INPUT_FAIL_ON: 'none', INPUT_MIN_SCORE: '90' });
+    assert(scoreGate.code === 1, `expected min-score to fail, got ${scoreGate.code}\n${scoreGate.stdout}`);
+
+    fs.writeFileSync(output, '');
+    const passing = await runAction({ ...env, INPUT_FAIL_ON: 'none', INPUT_MIN_SCORE: '' });
+    assert(passing.code === 0, `expected fail-on none to pass, got ${passing.code}\n${passing.stdout}\n${passing.stderr}`);
+    console.log('self-test passed');
+  } finally {
+    await new Promise((resolve) => stub.server.close(resolve));
+  }
+}
+
+main().catch((err) => {
+  console.error(err.stack || err.message);
+  process.exitCode = 1;
+});

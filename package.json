@@ -1,0 +1,14 @@
+{
+  "name": "azcheck-action",
+  "version": "1.0.0",
+  "private": true,
+  "description": "GitHub Action that scans Azure ARM and Bicep templates with azcheck.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "lint": "node --check src/index.js && node --check src/azcheck.js && node --check test/azcheck.test.js && node --check test/mocked-api.js",
+    "test": "node --test test/azcheck.test.js",
+    "test:self": "node test/mocked-api.js"
+  }
+}

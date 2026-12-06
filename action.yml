@@ -24,6 +24,10 @@ inputs:
     description: 'Fail the step when any scanned template has a security complianceScore below this integer (0-100). Empty skips the score gate.'
     required: false
     default: ''
+  oversize:
+    description: 'What to do with a template over 2 MB. fail exits non-zero. warn skips the file and continues.'
+    required: false
+    default: fail
   sarif-file:
     description: 'Repository-relative path of the merged SARIF 2.1.0 file.'
     required: false

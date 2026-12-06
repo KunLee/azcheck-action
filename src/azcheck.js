@@ -561,6 +561,7 @@ function mergeSarif(parts) {
   const rules = [];
   const seen = new Set();
   const results = [];
+  const notices = [];
   let driver = { name: 'azcheck-api' };
   let capturedDriver = false;
   let schema = SARIF_SCHEMA;
@@ -578,12 +579,17 @@ function mergeSarif(parts) {
         rules.push(rule);
       }
       for (const result of run.results || []) results.push(result);
+      for (const message of noticeMessages(run.properties)) {
+        notices.push({ uri: part.rel, message });
+      }
     }
   }
+  const run = { tool: { driver: { ...driver, rules } }, results };
+  if (notices.length > 0) run.properties = { notices };
   return {
     $schema: schema,
     version: '2.1.0',
-    runs: [{ tool: { driver: { ...driver, rules } }, results }],
+    runs: [run],
   };
 }
 
@@ -615,15 +621,72 @@ function normalizeSeverity(value) {
 
 function countsFromResults(sarif) {
   const counts = emptySeverityCounts();
+  let approximate = false;
   for (const run of (sarif && sarif.runs) || []) {
     for (const result of run.results || []) {
       const fromProperty = result.properties && normalizeSeverity(result.properties.severity);
+      if (fromProperty) {
+        counts[fromProperty] += 1;
+        continue;
+      }
+      // Level is only a last resort. error covers critical and high; note covers low and info.
+      approximate = true;
       const level = String(result.level || 'none').trim().toLowerCase();
-      const bucket = fromProperty || LEVEL_TO_SEVERITY[level] || 'info';
-      counts[bucket] += 1;
+      counts[LEVEL_TO_SEVERITY[level] || 'info'] += 1;
     }
   }
-  return counts;
+  return { counts, approximate };
+}
+
+function normalizeStatus(value) {
+  const text = String(value || '').trim().toLowerCase();
+  if (text === 'pass' || text === 'incomplete' || text === 'fail') return text;
+  return null;
+}
+
+function normalizeOutcome(value) {
+  const text = String(value || '').trim().toLowerCase();
+  if (text === 'fail' || text === 'unknown' || text === 'error' || text === 'note') return text;
+  return null;
+}
+
+function resultList(sarif) {
+  const results = [];
+  for (const run of (sarif && sarif.runs) || []) {
+    for (const result of run.results || []) results.push(result);
+  }
+  return results;
+}
+
+function statusFromOutcomes(sarif) {
+  const results = resultList(sarif);
+  if (results.length === 0) return null;
+  let recognized = 0;
+  let fail = false;
+  let unknown = false;
+  for (const result of results) {
+    const outcome = normalizeOutcome(result.properties && result.properties.outcome);
+    if (!outcome) continue;
+    recognized += 1;
+    if (outcome === 'fail') fail = true;
+    else if (outcome === 'unknown') unknown = true;
+  }
+  if (recognized === 0) return null;
+  if (fail) return 'fail';
+  if (unknown) return 'incomplete';
+  if (recognized === results.length) return 'pass';
+  return null;
+}
+
+function noticeMessages(properties) {
+  const raw = properties && properties.notices;
+  if (!Array.isArray(raw)) return [];
+  const messages = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && item.trim()) messages.push(item.trim());
+    else if (item && typeof item.message === 'string' && item.message.trim()) messages.push(item.message.trim());
+  }
+  return messages;
 }
 
 function hasSeverityKeys(value) {
@@ -670,12 +733,19 @@ function readSarifScores(sarif) {
     throw new Error('SARIF run properties did not include complianceScore.');
   }
   const fromProperties = countsFromRunProperties(properties);
-  const bySeverity = fromProperties || countsFromResults(sarif);
+  const derived = fromProperties ? null : countsFromResults(sarif);
+  const bySeverity = fromProperties || derived.counts;
   const governanceScore = numericScore(properties.governanceScore);
+  const summary = properties.severityCounts;
+  const status = normalizeStatus(summary && typeof summary === 'object' ? summary.status : null)
+    || statusFromOutcomes(sarif);
   return {
     complianceScore,
     governanceScore,
     bySeverity,
+    status,
+    notices: noticeMessages(properties),
+    approximate: derived ? derived.approximate : false,
     findings: ['critical', 'high', 'medium', 'low', 'info'].reduce((total, name) => total + bySeverity[name], 0),
   };
 }
@@ -700,6 +770,14 @@ function parseMinScore(raw) {
     throw new Error(`min-score must be an integer from 0 to 100. Received ${text}.`);
   }
   return Number(text);
+}
+
+function parseOversize(raw) {
+  const text = String(raw ?? '').trim().toLowerCase() || 'fail';
+  if (text !== 'fail' && text !== 'warn') {
+    throw new Error(`oversize must be fail or warn. Received ${raw}.`);
+  }
+  return text;
 }
 
 function parseFailOn(raw) {
@@ -738,13 +816,25 @@ function renderSummary({ scanned, skipped, errors }) {
   if (scanned.length === 0) {
     lines.push('No templates were scanned.', '');
   } else {
-    lines.push('| File | Compliance | Governance | Critical | High | Medium | Low | Info |');
-    lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
+    lines.push('| File | Compliance | Governance | Status | Critical | High | Medium | Low | Info |');
+    lines.push('| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |');
     for (const file of scanned) {
       const by = file.summary.bySeverity || {};
       const governance = file.governanceScore === null || file.governanceScore === undefined ? 'n/a' : file.governanceScore;
-      lines.push(`| ${markdownCell(file.rel)} | ${file.complianceScore} | ${governance} | ${severityCount(by, 'critical')} | ${severityCount(by, 'high')} | ${severityCount(by, 'medium')} | ${severityCount(by, 'low')} | ${severityCount(by, 'info')} |`);
+      const status = file.status || 'n/a';
+      lines.push(`| ${markdownCell(file.rel)} | ${file.complianceScore} | ${governance} | ${markdownCell(status)} | ${severityCount(by, 'critical')} | ${severityCount(by, 'high')} | ${severityCount(by, 'medium')} | ${severityCount(by, 'low')} | ${severityCount(by, 'info')} |`);
     }
+    lines.push('');
+  }
+  const approximate = scanned.filter((file) => file.approximate);
+  if (approximate.length > 0) {
+    lines.push(`Severity counts are approximate for ${approximate.map((file) => file.rel).join(', ')}. SARIF level was used because severityCounts.bySeverity and result properties.severity were missing. Level error covers both critical and high, and level note covers both low and info.`);
+    lines.push('');
+  }
+  const notices = scanned.flatMap((file) => (file.notices || []).map((message) => ({ rel: file.rel, message })));
+  if (notices.length > 0) {
+    lines.push('#### Notices', '', '| File | Notice |', '| --- | --- |');
+    for (const notice of notices) lines.push(`| ${markdownCell(notice.rel)} | ${markdownCell(notice.message)} |`);
     lines.push('');
   }
   if (skipped.length > 0) {
@@ -947,6 +1037,7 @@ async function scan(env, deps, key, log) {
   const origin = apiOrigin(host, env);
   const failOn = parseFailOn(input(env, 'fail-on') || 'high');
   const minScore = parseMinScore(input(env, 'min-score'));
+  const oversize = parseOversize(input(env, 'oversize'));
   const sarifTarget = insideWorkspace(workspace, input(env, 'sarif-file') || DEFAULT_SARIF, 'sarif-file');
   const pathInput = input(env, 'path') || DEFAULT_PATH;
   const parameterSpec = parseParametersSpec(input(env, 'parameters-file'));
@@ -972,13 +1063,21 @@ async function scan(env, deps, key, log) {
   const skipped = [];
   const errors = [];
   const sarifParts = [];
+  const recordLimit = (rel, reason) => {
+    if (!String(reason).includes('2 MB limit') || oversize === 'warn') {
+      skipped.push({ rel, reason });
+      log.warn(`${rel}: ${reason}`);
+      return;
+    }
+    errors.push({ rel, message: reason });
+    log.error(`${rel}: ${reason}`);
+  };
   const parameterCache = new Map();
   let stop = false;
   for (const pair of pairs) {
     if (stop) break;
     if (pair.template.skip) {
-      skipped.push({ rel: pair.template.rel, reason: pair.template.skip });
-      log.warn(`${pair.template.rel}: ${pair.template.skip}`);
+      recordLimit(pair.template.rel, pair.template.skip);
       continue;
     }
     try {
@@ -999,9 +1098,7 @@ async function scan(env, deps, key, log) {
       const body = buildRequestBody(templateText, parametersText);
       const size = Buffer.byteLength(body, 'utf8');
       if (size > MAX_BODY_BYTES) {
-        const reason = `request body is ${size} bytes, over the 2 MB limit`;
-        skipped.push({ rel: pair.template.rel, reason });
-        log.warn(`${pair.template.rel}: ${reason}`);
+        recordLimit(pair.template.rel, `request body is ${size} bytes, over the 2 MB limit`);
         continue;
       }
       if (!isValidArtifactUri(pair.template.rel)) {
@@ -1019,14 +1116,21 @@ async function scan(env, deps, key, log) {
         summary: { bySeverity: scores.bySeverity },
         complianceScore: scores.complianceScore,
         governanceScore: scores.governanceScore,
+        status: scores.status,
+        notices: scores.notices,
+        approximate: scores.approximate,
         findings: scores.findings,
       };
       scanned.push(row);
       const by = scores.bySeverity;
       const governance = scores.governanceScore === null ? 'n/a' : scores.governanceScore;
-      log.info(`${pair.template.rel} compliance=${row.complianceScore} governance=${governance} critical=${by.critical} high=${by.high} medium=${by.medium} low=${by.low} info=${by.info}`);
+      const status = scores.status || 'n/a';
+      log.info(`${pair.template.rel} compliance=${row.complianceScore} governance=${governance} status=${status} critical=${by.critical} high=${by.high} medium=${by.medium} low=${by.low} info=${by.info}`);
+      if (scores.approximate) {
+        log.warn(`${pair.template.rel}: severity counts are approximate because SARIF level was used.`);
+      }
     } catch (err) {
-      const message = err.message || String(err);
+      const message = redact(err.message || String(err), key);
       errors.push({ rel: pair.template.rel, message });
       log.error(`${pair.template.rel}: ${message}`);
       if (err.quota || err.status === 401 || err.status === 402 || err.status === 403 || err.status === 415) stop = true;
@@ -1035,16 +1139,18 @@ async function scan(env, deps, key, log) {
 
   const merged = mergeSarif(sarifParts);
   merged.runs[0].properties = {
+    ...(merged.runs[0].properties || {}),
     azcheck: scanned.map((file) => ({
       uri: file.rel,
       complianceScore: file.complianceScore,
       governanceScore: file.governanceScore,
+      status: file.status,
       findings: file.findings,
     })),
   };
   await fs.mkdir(path.dirname(sarifTarget.full), { recursive: true });
-  await fs.writeFile(sarifTarget.full, `${JSON.stringify(merged, null, 2)}\n`);
-  const summary = renderSummary({ scanned, skipped, errors });
+  await fs.writeFile(sarifTarget.full, redact(`${JSON.stringify(merged, null, 2)}\n`, key));
+  const summary = redact(renderSummary({ scanned, skipped, errors }), key);
   log.info(summary.trimEnd());
   if (env.GITHUB_STEP_SUMMARY) await fs.appendFile(env.GITHUB_STEP_SUMMARY, summary);
   const findings = scanned.reduce((total, file) => total + file.findings, 0);

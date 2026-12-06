@@ -31,6 +31,7 @@ const {
   postCheck,
   readSarifScores,
   redact,
+  renderSummary,
   resolveParameterPaths,
   rewriteSarifUris,
   run,
@@ -112,6 +113,61 @@ test('discovery keeps ARM templates and leaves parameters and notes alone', asyn
   const notes = await discoverTemplates(workspace, 'notes.json');
   assert.deepEqual(notes.templates, []);
   assert.equal(notes.notices.length, 1);
+});
+
+test('oversize fails the step unless oversize=warn', async () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'azcheck-oversize-'));
+  const header = '{"$schema":"https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#","pad":"';
+  fs.writeFileSync(path.join(workspace, 'big.json'), `${header}${'a'.repeat(MAX_BODY_BYTES)}"}`);
+  const base = {
+    'INPUT_RAPIDAPI-KEY': 'super-secret',
+    'INPUT_FAIL-ON': 'none',
+    INPUT_PATH: 'big.json',
+    GITHUB_WORKSPACE: workspace,
+    GITHUB_STEP_SUMMARY: path.join(workspace, 'summary.md'),
+  };
+  assert.equal(await run(base), 1);
+  assert.match(fs.readFileSync(base.GITHUB_STEP_SUMMARY, 'utf8'), /over the 2 MB limit/);
+  fs.writeFileSync(base.GITHUB_STEP_SUMMARY, '');
+  assert.equal(await run({ ...base, INPUT_OVERSIZE: 'warn' }), 0);
+});
+
+test('API error bodies are redacted in the job summary and the log', async () => {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'azcheck-redact-'));
+  fs.writeFileSync(
+    path.join(workspace, 'main.json'),
+    '{"$schema":"https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#","resources":[]}\n',
+  );
+  const summaryPath = path.join(workspace, 'summary.md');
+  const lines = [];
+  const original = console.log;
+  console.log = (...args) => {
+    lines.push(args.map(String).join(' '));
+  };
+  let code;
+  try {
+    code = await run({
+      'INPUT_RAPIDAPI-KEY': 'super-secret',
+      'INPUT_FAIL-ON': 'none',
+      INPUT_PATH: 'main.json',
+      GITHUB_WORKSPACE: workspace,
+      GITHUB_STEP_SUMMARY: summaryPath,
+    }, {
+      fetch: async () => ({
+        status: 400,
+        headers: { get: () => null },
+        text: async () => JSON.stringify({ detail: 'rejected super-secret' }),
+      }),
+    });
+  } finally {
+    console.log = original;
+  }
+  assert.equal(code, 1);
+  const summary = fs.readFileSync(summaryPath, 'utf8');
+  assert.equal(summary.includes('super-secret'), false);
+  assert.match(summary, /rejected \*\*\*/);
+  const leaked = lines.filter((line) => line.includes('super-secret') && !line.startsWith('::add-mask::'));
+  assert.deepEqual(leaked, []);
 });
 
 test('oversized ARM files are skipped before the API call', async () => {
@@ -297,6 +353,133 @@ test('SARIF properties supply scores, with a fallback when the new fields are ab
   assert.throws(() => readSarifScores({ runs: [{ properties: {}, results: [] }] }), /complianceScore/);
 });
 
+test('critical fail-on, info versus low, status, and notices', () => {
+  const critical = readSarifScores({
+    runs: [{
+      properties: {
+        complianceScore: 40,
+        severityCounts: {
+          status: 'fail',
+          complianceScore: 0,
+          bySeverity: { critical: 1, high: 0, medium: 0, low: 0, info: 0 },
+        },
+      },
+      results: [{ level: 'error', properties: { severity: 'Critical', outcome: 'fail' } }],
+    }],
+  });
+  assert.equal(critical.bySeverity.critical, 1);
+  assert.equal(critical.bySeverity.high, 0);
+  assert.equal(critical.status, 'fail');
+  assert.equal(critical.approximate, false);
+  assert.equal(gateFailures({
+    failOn: 'critical',
+    minScore: null,
+    scanned: [{ summary: { bySeverity: critical.bySeverity } }],
+  }).length, 1);
+
+  const high = readSarifScores({
+    runs: [{
+      properties: {
+        complianceScore: 80,
+        severityCounts: {
+          status: 'fail',
+          bySeverity: { critical: 0, high: 1, medium: 0, low: 0, info: 0 },
+        },
+      },
+      results: [{ level: 'error', properties: { severity: 'High', outcome: 'fail' } }],
+    }],
+  });
+  assert.deepEqual(gateFailures({
+    failOn: 'critical',
+    minScore: null,
+    scanned: [{ summary: { bySeverity: high.bySeverity } }],
+  }), []);
+  assert.equal(gateFailures({
+    failOn: 'high',
+    minScore: null,
+    scanned: [{ summary: { bySeverity: high.bySeverity } }],
+  }).length, 1);
+
+  const info = readSarifScores({
+    runs: [{
+      properties: { complianceScore: 100 },
+      results: [{ level: 'note', properties: { severity: 'Info', outcome: 'unknown' } }],
+    }],
+  });
+  assert.equal(info.bySeverity.info, 1);
+  assert.equal(info.bySeverity.low, 0);
+  assert.equal(info.status, 'incomplete');
+  assert.equal(info.approximate, false);
+  assert.deepEqual(gateFailures({
+    failOn: 'low',
+    minScore: null,
+    scanned: [{ summary: { bySeverity: info.bySeverity } }],
+  }), []);
+
+  const low = readSarifScores({
+    runs: [{
+      properties: { complianceScore: 90 },
+      results: [{ level: 'note', properties: { severity: 'Low', outcome: 'fail' } }],
+    }],
+  });
+  assert.equal(low.bySeverity.low, 1);
+  assert.equal(low.bySeverity.info, 0);
+  assert.equal(low.status, 'fail');
+  assert.equal(gateFailures({
+    failOn: 'low',
+    minScore: null,
+    scanned: [{ summary: { bySeverity: low.bySeverity } }],
+  }).length, 1);
+
+  const rounded = readSarifScores({
+    runs: [{ properties: { complianceScore: 100 }, results: [] }],
+  });
+  assert.equal(rounded.status, null);
+
+  const levelOnly = readSarifScores({
+    runs: [{
+      properties: { complianceScore: 70 },
+      results: [{ level: 'error' }, { level: 'note' }],
+    }],
+  });
+  assert.equal(levelOnly.approximate, true);
+  assert.equal(levelOnly.bySeverity.critical, 1);
+  assert.equal(levelOnly.bySeverity.low, 1);
+  assert.equal(levelOnly.bySeverity.info, 0);
+
+  const merged = mergeSarif([{
+    rel: 'infra/main.bicep',
+    sarif: {
+      version: '2.1.0',
+      runs: [{
+        tool: { driver: { name: 'azcheck-api', rules: [] } },
+        properties: { notices: ['Copied 2 of 4 resources.'] },
+        results: [],
+      }],
+    },
+  }]);
+  assert.deepEqual(merged.runs[0].properties.notices, [
+    { uri: 'infra/main.bicep', message: 'Copied 2 of 4 resources.' },
+  ]);
+  const summary = renderSummary({
+    scanned: [{
+      rel: 'infra/main.bicep',
+      complianceScore: 100,
+      governanceScore: null,
+      status: 'incomplete',
+      approximate: true,
+      notices: ['Copied 2 of 4 resources.'],
+      summary: { bySeverity: { critical: 0, high: 0, medium: 0, low: 0, info: 1 } },
+    }],
+    skipped: [],
+    errors: [],
+  });
+  assert.match(summary, /incomplete/);
+  assert.match(summary, /Copied 2 of 4 resources/);
+  assert.match(summary, /Severity counts are approximate/);
+  assert.doesNotMatch(summary, /\|\s*pass\s*\|/);
+});
+
 test('fail-on and min-score gates', () => {
   const summary = { bySeverity: { critical: 0, high: 1, medium: 0, low: 2, info: 3 } };
   const scanned = [{ summary, complianceScore: 80 }];
@@ -326,7 +509,7 @@ test('action inputs keep hyphens, matching GitHub INPUT_ names', () => {
   const text = fs.readFileSync(path.join(root, 'action.yml'), 'utf8');
   const section = text.split(/^inputs:\n/m)[1].split(/^outputs:\n/m)[0];
   const names = [...section.matchAll(/^  ([A-Za-z0-9-]+):/gm)].map((match) => match[1]);
-  assert.deepEqual(names, ['rapidapi-key', 'path', 'parameters-file', 'fail-on', 'min-score', 'sarif-file', 'api-host']);
+  assert.deepEqual(names, ['rapidapi-key', 'path', 'parameters-file', 'fail-on', 'min-score', 'oversize', 'sarif-file', 'api-host']);
   const env = {};
   for (const name of names) env[inputEnvName(name)] = `value-for-${name}`;
   for (const name of names) {

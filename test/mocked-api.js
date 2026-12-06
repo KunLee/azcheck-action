@@ -36,6 +36,7 @@ function sarifFor(artifactUri) {
           governanceScore: 70,
           reportId: 'bicep',
           privacy: 'Templates are not stored.',
+          notices: ['Storage account name was copied through.'],
           severityCounts: {
             complianceScore: 80,
             status: 'fail',
@@ -47,7 +48,7 @@ function sarifFor(artifactUri) {
         results: [{
           ruleId: 'AZR-ST-005',
           level: 'error',
-          properties: { severity: 'High' },
+          properties: { severity: 'High', outcome: 'fail' },
           message: { text: 'Storage allows public network access.' },
           locations: [{
             physicalLocation: {
@@ -81,7 +82,7 @@ function sarifFor(artifactUri) {
         results: [{
           ruleId: 'AZR-KV-004',
           level: 'error',
-          properties: { severity: 'Critical' },
+          properties: { severity: 'Critical', outcome: 'fail' },
           message: { text: 'Key Vault allows public network access.' },
           locations: [{
             physicalLocation: {
@@ -102,15 +103,28 @@ function sarifFor(artifactUri) {
         governanceScore: 100,
         reportId: 'arm',
         privacy: 'Templates are not stored.',
+        notices: ['One copy loop was truncated.'],
         severityCounts: {
           complianceScore: 100,
-          status: 'pass',
+          status: 'incomplete',
           governanceScore: 100,
-          findingCount: 0,
-          bySeverity: { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+          findingCount: 1,
+          unknownChecks: 1,
+          bySeverity: { critical: 0, high: 0, medium: 0, low: 0, info: 1 },
         },
       },
-      results: [],
+      results: [{
+        ruleId: 'AZR-EXPR-001',
+        level: 'note',
+        properties: { severity: 'Info', outcome: 'unknown' },
+        message: { text: 'An expression could not be evaluated.' },
+        locations: [{
+          physicalLocation: {
+            artifactLocation: { uri: 'azure-template.json' },
+            region: { startLine: 1 },
+          },
+        }],
+      }],
     }],
   };
 }
@@ -255,7 +269,10 @@ async function main() {
     assert(summaryText.includes('| 60 |'), 'summary is missing the Key Vault governance score');
     assert(!summaryText.includes(SECRET), 'summary contains the API key');
     const outputText = fs.readFileSync(output, 'utf8');
-    assert(outputText.includes('findings=2'), outputText);
+    assert(outputText.includes('findings=3'), outputText);
+    assert(summaryText.includes('incomplete'), 'a score of 100 must not be shown as pass when status is incomplete');
+    assert(summaryText.includes('Storage account name was copied through.'), 'summary dropped SARIF notices');
+    assert(sarif.runs[0].properties.notices.some((notice) => notice.uri === 'infra/main.bicep' && notice.message.includes('Storage account name')), 'merged SARIF dropped notices');
     assert(outputText.includes('min-compliance-score=80'), outputText);
     assert(!outputText.includes(SECRET), 'GITHUB_OUTPUT contains the API key');
 
@@ -288,7 +305,7 @@ async function main() {
     assert(scoreGate.code === 1, `expected min-score to fail, got ${scoreGate.code}\n${scoreGate.stdout}`);
 
     fs.writeFileSync(output, '');
-    const passing = await runAction({ ...env, 'INPUT_FAIL-ON': 'none', 'INPUT_MIN-SCORE': '' });
+    const passing = await runAction({ ...env, 'INPUT_FAIL-ON': 'none', 'INPUT_MIN-SCORE': '', INPUT_OVERSIZE: 'warn' });
     assert(passing.code === 0, `expected fail-on none to pass, got ${passing.code}\n${passing.stdout}\n${passing.stderr}`);
     console.log('self-test passed');
   } finally {

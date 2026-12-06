@@ -5,7 +5,7 @@
 ### Added
 
 - GitHub Action that compiles Bicep, posts each template once to the azcheck API (`format=sarif`, contract 1.1), and writes a merged SARIF 2.1.0 report for GitHub code scanning.
-- Compliance and governance scores are read from SARIF run properties. Governance is `n/a` when `governanceScore` is absent. Severity counts come from `severityCounts.bySeverity` (the JSON summary). When that is absent, counts fall back to `result.properties.severity` (Title case, compared case-insensitively), then to a conservative SARIF level map (`error` to critical, `note` to low).
+- Compliance and governance scores are read from SARIF run properties. Governance is `n/a` when `governanceScore` is absent. Severity counts come from `severityCounts.bySeverity`, then `result.properties.severity` (Title case, compared case-insensitively), then a conservative SARIF level map. The job summary warns when counts came from the level. Status comes from `severityCounts.status` or result `properties.outcome`, and a score of 100 is not treated as pass. Run `notices` are kept and shown. Templates over 2 MB fail the step unless `oversize` is `warn`. The API key is redacted from logs, SARIF, and the job summary.
 - Inputs are read the way GitHub sets them (`INPUT_RAPIDAPI-KEY`, hyphens kept).
 - Inputs for the RapidAPI key, template globs, parameter files, `fail-on`, `min-score`, SARIF path, and API host.
 - Outputs `sarif-file`, `findings`, and `min-compliance-score`.

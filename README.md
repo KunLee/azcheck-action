@@ -38,14 +38,14 @@ Create a repository secret named `RAPIDAPI_KEY`. Code scanning on a private repo
 ## RapidAPI key
 
 1. Open https://rapidapi.com/KK-FrF6vHHgD/api/azcheck.
-2. Subscribe to the **BASIC** plan (100 checks per month). BASIC includes JSON and SARIF. HTML and Markdown reports are paid plans and are not requested by this action.
+2. Subscribe to the **BASIC** plan (100 checks per month). BASIC includes SARIF. HTML and Markdown reports are paid plans and are not requested by this action.
 3. Copy the `X-RapidAPI-Key` value into the `RAPIDAPI_KEY` secret.
 
-Each scanned template uses **two** checks: one `format=json` call for the score summary, and one `format=sarif` call for code scanning. A 100-check BASIC month covers about 50 templates. `429` means the plan quota or the per-minute limit; the action retries and honors `Retry-After`.
+Each scanned template uses **one** check (`format=sarif`). A 100-check BASIC month covers 100 templates. `429` means the plan quota or the per-minute limit; the action retries and honors `Retry-After`.
 
 ## What it sends
 
-`POST https://<api-host>/v1/check?format=json|sarif&artifactUri=<repo-relative-path>`
+`POST https://<api-host>/v1/check?format=sarif&artifactUri=<repo-relative-path>`
 
 Headers: `X-RapidAPI-Key`, `X-RapidAPI-Host`, `Content-Type: application/json`.
 
@@ -87,7 +87,7 @@ parameters-file: |
 | `findings` | Total findings across templates that were scanned. |
 | `min-compliance-score` | Lowest security `complianceScore` (0–100). Empty when nothing was scanned. |
 
-`complianceScore` counts security rules. `governanceScore` counts naming, tags, and diagnostics. Both come from the JSON `summary`, along with `bySeverity` counts. The job summary is a markdown table of file, compliance score, governance score, and counts for critical, high, medium, low, and info.
+`complianceScore` counts security rules. `governanceScore` counts naming, tags, and diagnostics. Both are read from the SARIF run properties (`runs[0].properties`), along with `severityCounts` (the same critical/high/medium/low/info shape as the JSON summary). When `governanceScore` is absent the table shows `n/a`. When `severityCounts` is absent, each result counts toward `properties.severity` if that field is set, otherwise the SARIF level is mapped: `error` to high, `warning` to medium, `note` to low, and `none` to info. The job summary is a markdown table of file, compliance score, governance score, and those severity counts.
 
 ## Privacy
 

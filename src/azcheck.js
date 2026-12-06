@@ -504,6 +504,62 @@ function severityCount(bySeverity, name) {
   return key ? Number(bySeverity[key]) || 0 : 0;
 }
 
+const LEVEL_TO_SEVERITY = {
+  error: 'high',
+  warning: 'medium',
+  note: 'low',
+  none: 'info',
+};
+
+function emptySeverityCounts() {
+  return { critical: 0, high: 0, medium: 0, low: 0, info: 0 };
+}
+
+function normalizeSeverity(value) {
+  const text = String(value || '').trim().toLowerCase();
+  return Object.hasOwn(emptySeverityCounts(), text) ? text : null;
+}
+
+function countsFromResults(sarif) {
+  const counts = emptySeverityCounts();
+  for (const run of (sarif && sarif.runs) || []) {
+    for (const result of run.results || []) {
+      const fromProperty = result.properties && normalizeSeverity(result.properties.severity);
+      const level = String(result.level || 'none').trim().toLowerCase();
+      const bucket = fromProperty || LEVEL_TO_SEVERITY[level] || 'info';
+      counts[bucket] += 1;
+    }
+  }
+  return counts;
+}
+
+function readSarifScores(sarif) {
+  const properties = (((sarif || {}).runs || [])[0] || {}).properties || {};
+  if (!Number.isFinite(Number(properties.complianceScore))) {
+    throw new Error('SARIF run properties did not include complianceScore.');
+  }
+  const hasCounts = properties.severityCounts && typeof properties.severityCounts === 'object'
+    && !Array.isArray(properties.severityCounts);
+  const bySeverity = hasCounts
+    ? {
+      critical: severityCount(properties.severityCounts, 'critical'),
+      high: severityCount(properties.severityCounts, 'high'),
+      medium: severityCount(properties.severityCounts, 'medium'),
+      low: severityCount(properties.severityCounts, 'low'),
+      info: severityCount(properties.severityCounts, 'info'),
+    }
+    : countsFromResults(sarif);
+  const governanceScore = Number.isFinite(Number(properties.governanceScore))
+    ? Number(properties.governanceScore)
+    : null;
+  return {
+    complianceScore: Number(properties.complianceScore),
+    governanceScore,
+    bySeverity,
+    findings: ['critical', 'high', 'medium', 'low', 'info'].reduce((total, name) => total + bySeverity[name], 0),
+  };
+}
+
 function findingCountOf(summary) {
   if (summary && Number.isFinite(Number(summary.findingCount))) return Number(summary.findingCount);
   return ['critical', 'high', 'medium', 'low', 'info']
@@ -566,7 +622,8 @@ function renderSummary({ scanned, skipped, errors }) {
     lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
     for (const file of scanned) {
       const by = file.summary.bySeverity || {};
-      lines.push(`| ${markdownCell(file.rel)} | ${file.complianceScore} | ${file.governanceScore} | ${severityCount(by, 'critical')} | ${severityCount(by, 'high')} | ${severityCount(by, 'medium')} | ${severityCount(by, 'low')} | ${severityCount(by, 'info')} |`);
+      const governance = file.governanceScore === null || file.governanceScore === undefined ? 'n/a' : file.governanceScore;
+      lines.push(`| ${markdownCell(file.rel)} | ${file.complianceScore} | ${governance} | ${severityCount(by, 'critical')} | ${severityCount(by, 'high')} | ${severityCount(by, 'medium')} | ${severityCount(by, 'low')} | ${severityCount(by, 'info')} |`);
     }
     lines.push('');
   }
@@ -741,11 +798,6 @@ function insideWorkspace(workspace, rel, label) {
   return { rel: normalized, full };
 }
 
-function scoreOf(summary, name) {
-  const value = summary && summary[name];
-  return Number.isFinite(Number(value)) ? Number(value) : 0;
-}
-
 async function run(env = process.env, deps = {}) {
   const key = input(env, 'rapidapi-key').trim();
   if (!key) throw new Error('Input rapidapi-key is required.');
@@ -826,29 +878,23 @@ async function scan(env, deps, key, log) {
         throw new Error(`Cannot use ${pair.template.rel} as a SARIF artifactUri. Keep the path relative, without '..' or a drive letter.`);
       }
       log.info(`Checking ${pair.template.rel}${pair.parameters ? ` with ${pair.parameters}` : ''}`);
-      const report = await postCheck({
-        origin, host, key, body, format: 'json', artifactUri: pair.template.rel, fetchImpl: deps.fetch, sleepImpl: deps.sleep,
-      });
       const sarif = await postCheck({
         origin, host, key, body, format: 'sarif', artifactUri: pair.template.rel, fetchImpl: deps.fetch, sleepImpl: deps.sleep,
       });
-      if (!report || !report.summary
-        || !Number.isFinite(Number(report.summary.complianceScore))
-        || !Number.isFinite(Number(report.summary.governanceScore))) {
-        throw new Error('JSON report did not include summary.complianceScore and summary.governanceScore.');
-      }
+      const scores = readSarifScores(sarif);
       const rewritten = rewriteSarifUris(sarif, pair.template.rel);
       sarifParts.push({ rel: pair.template.rel, sarif: rewritten });
       const row = {
         rel: pair.template.rel,
-        summary: report.summary,
-        complianceScore: scoreOf(report.summary, 'complianceScore'),
-        governanceScore: scoreOf(report.summary, 'governanceScore'),
-        findings: findingCountOf(report.summary),
+        summary: { bySeverity: scores.bySeverity },
+        complianceScore: scores.complianceScore,
+        governanceScore: scores.governanceScore,
+        findings: scores.findings,
       };
       scanned.push(row);
-      const by = report.summary.bySeverity || {};
-      log.info(`${pair.template.rel} compliance=${row.complianceScore} governance=${row.governanceScore} critical=${severityCount(by, 'critical')} high=${severityCount(by, 'high')} medium=${severityCount(by, 'medium')} low=${severityCount(by, 'low')} info=${severityCount(by, 'info')}`);
+      const by = scores.bySeverity;
+      const governance = scores.governanceScore === null ? 'n/a' : scores.governanceScore;
+      log.info(`${pair.template.rel} compliance=${row.complianceScore} governance=${governance} critical=${by.critical} high=${by.high} medium=${by.medium} low=${by.low} info=${by.info}`);
     } catch (err) {
       const message = err.message || String(err);
       errors.push({ rel: pair.template.rel, message });
@@ -907,6 +953,7 @@ module.exports = {
   isValidArtifactUri,
   rewriteSarifUris,
   mergeSarif,
+  readSarifScores,
   parseRetryAfter,
   parseMinScore,
   parseFailOn,

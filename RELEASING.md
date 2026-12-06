@@ -58,5 +58,5 @@ If the name is already taken on the Marketplace, the release page reports it. Ch
 ## After it is listed
 
 - Put a real key in the `RAPIDAPI_KEY` secret only in repositories that run the scan. The CI workflow in this repo does not need a key.
-- BASIC is 100 checks per month, and each template costs two checks (JSON summary and SARIF).
+- BASIC is 100 checks per month, and each template costs one SARIF check.
 - To take the listing down, edit every published release and clear **Publish this action to the GitHub Marketplace**.

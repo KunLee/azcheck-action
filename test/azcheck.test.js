@@ -25,6 +25,7 @@ const {
   parseParametersSpec,
   parseRetryAfter,
   postCheck,
+  readSarifScores,
   redact,
   resolveParameterPaths,
   rewriteSarifUris,
@@ -194,6 +195,41 @@ test('SARIF rewrite and merge keep one run and the source path', () => {
   assert.equal(merged.runs[0].results[1].locations[0].physicalLocation.artifactLocation.uri, 'nested/app.json');
 });
 
+test('SARIF properties supply scores, with a fallback when the new fields are absent', () => {
+  const full = readSarifScores({
+    runs: [{
+      properties: {
+        complianceScore: 80,
+        governanceScore: 70,
+        severityCounts: { critical: 1, high: 2, medium: 0, low: 0, info: 4 },
+      },
+      results: [{ level: 'error', properties: { severity: 'Low' } }],
+    }],
+  });
+  assert.equal(full.complianceScore, 80);
+  assert.equal(full.governanceScore, 70);
+  assert.equal(full.bySeverity.critical, 1);
+  assert.equal(full.bySeverity.high, 2);
+  assert.equal(full.findings, 7);
+
+  const derived = readSarifScores({
+    runs: [{
+      properties: { complianceScore: 90, reportId: 'r', privacy: 'none' },
+      results: [
+        { level: 'error', properties: { severity: 'Critical' } },
+        { level: 'error' },
+        { level: 'warning' },
+        { level: 'note' },
+        { level: 'none' },
+      ],
+    }],
+  });
+  assert.equal(derived.governanceScore, null);
+  assert.deepEqual(derived.bySeverity, { critical: 1, high: 1, medium: 1, low: 1, info: 1 });
+
+  assert.throws(() => readSarifScores({ runs: [{ properties: {}, results: [] }] }), /complianceScore/);
+});
+
 test('fail-on and min-score gates', () => {
   const summary = { bySeverity: { critical: 0, high: 1, medium: 0, low: 2, info: 3 } };
   const scanned = [{ summary, complianceScore: 80 }];
@@ -230,7 +266,7 @@ test('retries 429 and 503 and does not retry a 400', async () => {
     host: 'azcheck.p.rapidapi.com',
     key: 'super-secret',
     body: '{"resources":[]}',
-    format: 'json',
+    format: 'sarif',
     artifactUri: 'infra/main.json',
     fetchImpl: retry,
     sleepImpl: async (ms) => { waits.push(ms); },
@@ -241,7 +277,7 @@ test('retries 429 and 503 and does not retry a 400', async () => {
   assert.equal(retry.calls[0].init.headers['X-RapidAPI-Key'], 'super-secret');
   assert.equal(retry.calls[0].init.headers['X-RapidAPI-Host'], 'azcheck.p.rapidapi.com');
   assert.equal(retry.calls[0].url.includes('super-secret'), false);
-  assert.match(retry.calls[0].url, /format=json/);
+  assert.match(retry.calls[0].url, /format=sarif/);
   assert.match(retry.calls[0].url, /artifactUri=/);
 
   const busy = mockFetch([

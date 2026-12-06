@@ -18,45 +18,69 @@ function copyFixtures(destination) {
 }
 
 function sarifFor(artifactUri) {
-  const failing = artifactUri.endsWith('.bicep');
+  const driver = {
+    name: 'azcheck-api',
+    version: '0.2.0',
+    informationUri: 'https://rapidapi.com/KK-FrF6vHHgD/api/azcheck',
+    rules: [],
+  };
+  if (artifactUri.endsWith('.bicep')) {
+    driver.rules = [{ id: 'AZR-ST-005', shortDescription: { text: 'Public network access' } }];
+    return {
+      $schema: 'https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json',
+      version: '2.1.0',
+      runs: [{
+        tool: { driver },
+        properties: {
+          complianceScore: 80,
+          governanceScore: 70,
+          severityCounts: { critical: 0, high: 1, medium: 0, low: 0, info: 0 },
+          reportId: 'bicep',
+          privacy: 'Templates are not stored.',
+        },
+        results: [{
+          ruleId: 'AZR-ST-005',
+          level: 'error',
+          message: { text: 'Storage allows public network access.' },
+          locations: [{
+            physicalLocation: {
+              artifactLocation: { uri: 'azure-template.json' },
+              region: { startLine: 1 },
+            },
+          }],
+        }],
+      }],
+    };
+  }
+  if (artifactUri.endsWith('app.json')) {
+    driver.rules = [{ id: 'AZR-KV-004', shortDescription: { text: 'Key Vault public network' } }];
+    return {
+      version: '2.1.0',
+      runs: [{
+        tool: { driver },
+        properties: { complianceScore: 100, reportId: 'app', privacy: 'Templates are not stored.' },
+        results: [{
+          ruleId: 'AZR-KV-004',
+          level: 'error',
+          properties: { severity: 'Critical' },
+          message: { text: 'Key Vault allows public network access.' },
+          locations: [{
+            physicalLocation: {
+              artifactLocation: { uri: 'azure-template.json' },
+              region: { startLine: 1 },
+            },
+          }],
+        }],
+      }],
+    };
+  }
   return {
-    $schema: 'https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json',
     version: '2.1.0',
     runs: [{
-      tool: {
-        driver: {
-          name: 'azcheck-api',
-          version: '0.2.0',
-          informationUri: 'https://rapidapi.com/KK-FrF6vHHgD/api/azcheck',
-          rules: failing ? [{ id: 'AZR-ST-005', shortDescription: { text: 'Public network access' } }] : [],
-        },
-      },
-      results: failing ? [{
-        ruleId: 'AZR-ST-005',
-        level: 'error',
-        message: { text: 'Storage allows public network access.' },
-        locations: [{
-          physicalLocation: {
-            artifactLocation: { uri: 'azure-template.json' },
-            region: { startLine: 1 },
-          },
-        }],
-      }] : [],
+      tool: { driver },
+      properties: { complianceScore: 100, reportId: 'arm', privacy: 'Templates are not stored.' },
+      results: [],
     }],
-  };
-}
-
-function jsonFor(artifactUri) {
-  const failing = artifactUri.endsWith('.bicep');
-  return {
-    apiVersion: 'v1',
-    contractVersion: '1.1',
-    summary: {
-      complianceScore: failing ? 80 : 100,
-      governanceScore: failing ? 70 : 100,
-      findingCount: failing ? 1 : 0,
-      bySeverity: { critical: 0, high: failing ? 1 : 0, medium: 0, low: 0, info: 0 },
-    },
   };
 }
 
@@ -91,16 +115,13 @@ function startStub() {
         }));
         return;
       }
-      if (url.pathname !== '/v1/check') {
-        res.writeHead(404, { 'Content-Type': 'application/problem+json' });
-        res.end(JSON.stringify({ detail: 'not found', error: 'not_found' }));
+      if (url.pathname !== '/v1/check' || record.format !== 'sarif') {
+        res.writeHead(record.format === 'sarif' ? 404 : 400, { 'Content-Type': 'application/problem+json' });
+        res.end(JSON.stringify({ detail: 'only format=sarif is accepted by this stub', error: 'invalid_format' }));
         return;
       }
-      const payload = record.format === 'sarif' ? sarifFor(record.artifactUri) : jsonFor(record.artifactUri);
-      res.writeHead(200, {
-        'Content-Type': record.format === 'sarif' ? 'application/sarif+json' : 'application/json',
-      });
-      res.end(JSON.stringify(payload));
+      res.writeHead(200, { 'Content-Type': 'application/sarif+json' });
+      res.end(JSON.stringify(sarifFor(record.artifactUri)));
     });
   });
   return new Promise((resolve) => {
@@ -195,15 +216,17 @@ async function main() {
     assert(summaryText.includes('infra/main.bicep'), 'summary is missing the Bicep file');
     assert(summaryText.includes('| 80 |'), 'summary is missing the compliance score');
     assert(summaryText.includes('| 70 |'), 'summary is missing the governance score');
+    assert(summaryText.includes('n/a'), 'summary should show n/a when governanceScore is absent');
     assert(!summaryText.includes(SECRET), 'summary contains the API key');
     const outputText = fs.readFileSync(output, 'utf8');
-    assert(outputText.includes('findings=1'), outputText);
+    assert(outputText.includes('findings=2'), outputText);
     assert(outputText.includes('min-compliance-score=80'), outputText);
     assert(!outputText.includes(SECRET), 'GITHUB_OUTPUT contains the API key');
 
-    assert(stub.requests.length === 7, `expected 1 retry plus 6 checks, got ${stub.requests.length}`);
+    assert(stub.requests.length === 4, `expected 1 retry plus 3 SARIF checks, got ${stub.requests.length}`);
     const scanned = stub.requests.filter((request) => request.path === '/v1/check' && request.key === SECRET);
-    assert(scanned.length === 7, `expected every call to carry the key, got ${scanned.length}`);
+    assert(scanned.length === 4, `expected every call to carry the key, got ${scanned.length}`);
+    assert(scanned.every((request) => request.format === 'sarif'), 'expected only format=sarif');
     for (const request of scanned) {
       assert(request.method === 'POST', 'expected POST');
       assert(request.host === 'azcheck.p.rapidapi.com', `unexpected host ${request.host}`);
@@ -211,9 +234,7 @@ async function main() {
       assert(request.artifactUri, 'expected artifactUri on the check URL');
     }
     const bodies = new Map();
-    for (const request of scanned) {
-      if (request.format === 'json') bodies.set(request.artifactUri, JSON.parse(request.body));
-    }
+    for (const request of scanned) bodies.set(request.artifactUri, JSON.parse(request.body));
     const bicepBody = bodies.get('infra/main.bicep');
     assert(bicepBody.template.resources[0].type === 'Microsoft.Storage/storageAccounts', 'Bicep was not compiled to ARM JSON');
     assert(bicepBody.parameters.parameters.storageName.value === 'stfromparam001', 'bicepparam values were not sent');

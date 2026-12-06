@@ -16,6 +16,8 @@ Docs: https://docs.github.com/en/actions/how-tos/create-and-publish-actions/publ
 
 ## Before the first tag
 
+Wait to tag `v1` until [azcheck-api PR 7](https://github.com/KunLee/azcheck-api/pull/7) is deployed. Until that SARIF shape is live, production responses may omit `governanceScore`, `severityCounts`, and per-result `outcome`, and the action falls back to approximate counts.
+
 1. Merge the action pull request to `main`. Review the diff first.
 2. Make the repository public: **Settings → General → Danger zone → Change repository visibility → Public**. Marketplace listings only come from public repositories. Leave it private if you are not ready for that.
 3. Accept the GitHub Marketplace Developer Agreement. The publish checkbox on a release stays disabled until the repository owner accepts it.

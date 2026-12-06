@@ -417,6 +417,11 @@ function parseRetryAfter(header, now = Date.now()) {
   return Math.max(0, when - now);
 }
 
+function isSizeLimit(status, message) {
+  if (status === 413) return true;
+  return /2 MB limit|payload[_ ]too[_ ]large|exceeds \d+ bytes|larger than the configured limit|at most \d+ resources|more than \d+ (?:items|symbolic names)/i.test(String(message || ''));
+}
+
 function problemMessage(status, text) {
   const trimmed = stripBom(text || '').trim();
   try {
@@ -1134,7 +1139,7 @@ async function scan(env, deps, key, log) {
   const errors = [];
   const sarifParts = [];
   const recordLimit = (rel, reason) => {
-    if (!String(reason).includes('2 MB limit') || oversize === 'warn') {
+    if (oversize === 'warn') {
       skipped.push({ rel, reason });
       log.warn(`${rel}: ${reason}`);
       return;
@@ -1203,6 +1208,10 @@ async function scan(env, deps, key, log) {
       }
     } catch (err) {
       const message = redact(err.message || String(err), key);
+      if (isSizeLimit(err.status, message)) {
+        recordLimit(pair.template.rel, message);
+        continue;
+      }
       errors.push({ rel: pair.template.rel, message });
       log.error(`${pair.template.rel}: ${message}`);
       if (err.quota || err.status === 401 || err.status === 402 || err.status === 403 || err.status === 415) stop = true;

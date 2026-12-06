@@ -55,7 +55,7 @@ Headers: `X-RapidAPI-Key`, `X-RapidAPI-Host`, `Content-Type: application/json`.
 
 The body is the ARM template or compiled Bicep JSON. When a parameters file is paired, the body is `{ "template", "parameters" }` and `parameters` is the ARM parameters-file object (`$schema`, `contentVersion`, and `parameters` values). The API reads that shape. `artifactUri` is a query parameter (for example `infra/main.bicep`). The action also rewrites `artifactLocation.uri` in the returned SARIF to that same relative path.
 
-Files larger than 2 MB (2,097,152 bytes) are not sent. `oversize` defaults to `fail`, so the step exits non-zero. Set `oversize` to `warn` to skip those files and continue. HTTP `429` (except a monthly quota limit), `502`, `503`, and `504`, and network errors, are retried up to 5 times. The wait is the `Retry-After` value when the response has one (delta seconds or an HTTP date), capped at 60 seconds; otherwise the wait doubles from 1 second. Other errors are not retried. `401`, `402`, `403`, `415`, and a monthly-quota `429` stop the job immediately.
+A template that exceeds a size limit is not scored. That covers a source file over 2 MB (2,097,152 bytes), compiled Bicep or a request body over that same limit, an API HTTP 413, and an API resource cap such as "at most 2000 resources". `oversize` defaults to `fail`, so the step exits non-zero. Set `oversize` to `warn` to skip that file and continue. An invalid template is still an error when `oversize` is `warn`. HTTP `429` (except a monthly quota limit), `502`, `503`, and `504`, and network errors, are retried up to 5 times. The wait is the `Retry-After` value when the response has one (delta seconds or an HTTP date), capped at 60 seconds; otherwise the wait doubles from 1 second. Other errors are not retried. `401`, `402`, `403`, `415`, and a monthly-quota `429` stop the job immediately.
 
 The API does not map findings onto source lines. Every alert is attached at line 1 of the template. GitHub code scanning dedupes alerts by rule and location, so several findings in one file share that line.
 
@@ -72,7 +72,7 @@ The key is masked with `::add-mask::`. It is removed from the log, the SARIF fil
 | `parameters-file` | no | empty | Empty pairs each template with a sibling `*.bicepparam` (preferred for Bicep) or `*.parameters.json`. One path applies that file to every template. Lines of `template=parameters` map specific files; unmapped templates still use a sibling. A glob pairs parameter files that share the template's directory and basename. |
 | `fail-on` | no | `high` | `none`, `low`, `medium`, `high`, or `critical`. The step fails when an outcome `Fail` finding is at or above that severity. `Unknown`, `Error`, and `Note` do not trip the gate. See the severity limit below. |
 | `min-score` | no | empty | Integer 0–100. The step fails when any scanned template has a security `complianceScore` below it. Empty disables the score gate. |
-| `oversize` | no | `fail` | `fail` or `warn`. A template over 2 MB is not sent. `fail` exits non-zero. `warn` records a warning and continues. |
+| `oversize` | no | `fail` | `fail` or `warn`. Applies to every size limit: a source file or compiled body over 2 MB, an API HTTP 413, and a resource cap. `fail` exits non-zero. `warn` records a warning and continues. |
 | `sarif-file` | no | `azcheck.sarif` | Repository-relative output path of the merged SARIF file. |
 | `api-host` | no | `azcheck.p.rapidapi.com` | Host sent as `X-RapidAPI-Host`. The request URL is `https://<api-host>/v1/check`. |
 

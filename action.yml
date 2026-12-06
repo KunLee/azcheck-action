@@ -25,7 +25,7 @@ inputs:
     required: false
     default: ''
   oversize:
-    description: 'What to do with a template over 2 MB. fail exits non-zero. warn skips the file and continues.'
+    description: 'What to do when a template exceeds a size limit (source file, compiled output, API 413, or a resource cap). fail exits non-zero. warn skips that file and continues.'
     required: false
     default: fail
   sarif-file:

@@ -132,6 +132,96 @@ test('oversize fails the step unless oversize=warn', async () => {
   assert.equal(await run({ ...base, INPUT_OVERSIZE: 'warn' }), 0);
 });
 
+test('oversize applies to compiled output, HTTP 413, and the resource cap', async () => {
+  const arm = '{"$schema":"https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#","resources":[]}\n';
+  const passSarif = JSON.stringify({
+    version: '2.1.0',
+    runs: [{
+      tool: { driver: { name: 'azcheck-api', rules: [] } },
+      properties: {
+        complianceScore: 100,
+        severityCounts: { status: 'pass', bySeverity: { critical: 0, high: 0, medium: 0, low: 0, info: 0 } },
+      },
+      results: [],
+    }],
+  });
+  const problem = (status, error, detail) => ({
+    status,
+    headers: {},
+    body: JSON.stringify({ status, error, title: 'Problem', detail }),
+  });
+
+  const compiled = fs.mkdtempSync(path.join(os.tmpdir(), 'azcheck-compiled-'));
+  fs.writeFileSync(path.join(compiled, 'main.bicep'), "param name string = 'x'\n");
+  const huge = `{"$schema":"https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#","resources":[],"pad":"${'a'.repeat(MAX_BODY_BYTES)}"}`;
+  const bicepSpawn = async (command, args) => {
+    if (args.includes('--version') || args.includes('version')) return { code: 0, stdout: 'Bicep CLI version 0.49.2\n', stderr: '' };
+    if (args[0] === 'build' && args.includes('--stdout')) return { code: 0, stdout: huge, stderr: '' };
+    return { code: 1, stdout: '', stderr: `unexpected ${command} ${args.join(' ')}` };
+  };
+  const compiledFetch = mockFetch([]);
+  const compiledEnv = {
+    'INPUT_RAPIDAPI-KEY': 'super-secret',
+    'INPUT_FAIL-ON': 'none',
+    INPUT_PATH: 'main.bicep',
+    GITHUB_WORKSPACE: compiled,
+    GITHUB_STEP_SUMMARY: path.join(compiled, 'summary.md'),
+  };
+  assert.equal(await run(compiledEnv, { spawn: bicepSpawn, fetch: compiledFetch }), 1);
+  assert.match(fs.readFileSync(compiledEnv.GITHUB_STEP_SUMMARY, 'utf8'), /request body is \d+ bytes, over the 2 MB limit/);
+  assert.equal(compiledFetch.calls.length, 0);
+  fs.writeFileSync(compiledEnv.GITHUB_STEP_SUMMARY, '');
+  assert.equal(await run({ ...compiledEnv, INPUT_OVERSIZE: 'warn' }, { spawn: bicepSpawn, fetch: compiledFetch }), 0);
+  assert.match(fs.readFileSync(compiledEnv.GITHUB_STEP_SUMMARY, 'utf8'), /#### Skipped/);
+
+  const limited = fs.mkdtempSync(path.join(os.tmpdir(), 'azcheck-413-'));
+  fs.writeFileSync(path.join(limited, 'a-wide.json'), arm);
+  fs.writeFileSync(path.join(limited, 'ok.json'), arm);
+  const limitedEnv = {
+    'INPUT_RAPIDAPI-KEY': 'super-secret',
+    'INPUT_FAIL-ON': 'none',
+    INPUT_PATH: '*.json',
+    GITHUB_WORKSPACE: limited,
+    GITHUB_STEP_SUMMARY: path.join(limited, 'summary.md'),
+  };
+  const tooLarge = problem(413, 'payload_too_large', 'Request body exceeds 2097152 bytes.');
+  const accepted = { status: 200, headers: {}, body: passSarif };
+  const failFetch = mockFetch([tooLarge, accepted]);
+  assert.equal(await run(limitedEnv, { fetch: failFetch }), 1);
+  const failedSummary = fs.readFileSync(limitedEnv.GITHUB_STEP_SUMMARY, 'utf8');
+  assert.match(failedSummary, /payload_too_large/);
+  assert.match(failedSummary, /#### Errors/);
+  assert.match(failedSummary, /ok\.json/);
+  fs.writeFileSync(limitedEnv.GITHUB_STEP_SUMMARY, '');
+  const warnFetch = mockFetch([tooLarge, accepted]);
+  assert.equal(await run({ ...limitedEnv, INPUT_OVERSIZE: 'warn' }, { fetch: warnFetch }), 0);
+  const warnedSummary = fs.readFileSync(limitedEnv.GITHUB_STEP_SUMMARY, 'utf8');
+  assert.match(warnedSummary, /#### Skipped/);
+  assert.match(warnedSummary, /payload_too_large/);
+  assert.doesNotMatch(warnedSummary, /#### Errors/);
+
+  const capped = fs.mkdtempSync(path.join(os.tmpdir(), 'azcheck-cap-'));
+  fs.writeFileSync(path.join(capped, 'many.json'), arm);
+  const capEnv = {
+    'INPUT_RAPIDAPI-KEY': 'super-secret',
+    'INPUT_FAIL-ON': 'none',
+    INPUT_PATH: 'many.json',
+    GITHUB_WORKSPACE: capped,
+    GITHUB_STEP_SUMMARY: path.join(capped, 'summary.md'),
+  };
+  const cap = problem(400, 'invalid_request', 'A single check accepts at most 2000 resources.');
+  assert.equal(await run(capEnv, { fetch: mockFetch([cap]) }), 1);
+  assert.match(fs.readFileSync(capEnv.GITHUB_STEP_SUMMARY, 'utf8'), /at most 2000 resources/);
+  fs.writeFileSync(capEnv.GITHUB_STEP_SUMMARY, '');
+  assert.equal(await run({ ...capEnv, INPUT_OVERSIZE: 'warn' }, { fetch: mockFetch([cap]) }), 0);
+  assert.match(fs.readFileSync(capEnv.GITHUB_STEP_SUMMARY, 'utf8'), /#### Skipped/);
+
+  const invalid = problem(400, 'invalid_request', 'Body must be an ARM template object.');
+  fs.writeFileSync(capEnv.GITHUB_STEP_SUMMARY, '');
+  assert.equal(await run({ ...capEnv, INPUT_OVERSIZE: 'warn' }, { fetch: mockFetch([invalid]) }), 1);
+  assert.match(fs.readFileSync(capEnv.GITHUB_STEP_SUMMARY, 'utf8'), /#### Errors/);
+});
+
 test('API error bodies are redacted in the job summary and the log', async () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'azcheck-redact-'));
   fs.writeFileSync(

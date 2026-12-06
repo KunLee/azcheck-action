@@ -403,17 +403,20 @@ test('critical fail-on, info versus low, status, and notices', () => {
   const info = readSarifScores({
     runs: [{
       properties: { complianceScore: 100 },
-      results: [{ level: 'note', properties: { severity: 'Info', outcome: 'unknown' } }],
+      results: [{ level: 'note', properties: { severity: 'Info', outcome: 'Unknown' } }],
     }],
   });
-  assert.equal(info.bySeverity.info, 1);
+  assert.equal(info.unknown, 1);
+  assert.equal(info.error, 0);
+  assert.equal(info.bySeverity.info, 0);
   assert.equal(info.bySeverity.low, 0);
+  assert.deepEqual(info.failBySeverity, { critical: 0, high: 0, medium: 0, low: 0, info: 0 });
   assert.equal(info.status, 'incomplete');
   assert.equal(info.approximate, false);
   assert.deepEqual(gateFailures({
     failOn: 'low',
     minScore: null,
-    scanned: [{ summary: { bySeverity: info.bySeverity } }],
+    scanned: [{ summary: { bySeverity: info.bySeverity, failBySeverity: info.failBySeverity } }],
   }), []);
 
   const low = readSarifScores({
@@ -469,15 +472,79 @@ test('critical fail-on, info versus low, status, and notices', () => {
       status: 'incomplete',
       approximate: true,
       notices: ['Copied 2 of 4 resources.'],
+      unknown: 1,
+      error: 2,
       summary: { bySeverity: { critical: 0, high: 0, medium: 0, low: 0, info: 1 } },
     }],
     skipped: [],
     errors: [],
   });
+  assert.match(summary, /\| Unknown \| Error \|/);
+  assert.match(summary, /\| 1 \| 2 \|/);
   assert.match(summary, /incomplete/);
   assert.match(summary, /Copied 2 of 4 resources/);
   assert.match(summary, /Severity counts are approximate/);
   assert.doesNotMatch(summary, /\|\s*pass\s*\|/);
+});
+
+test('only outcome Fail counts toward fail-on', () => {
+  const scores = readSarifScores({
+    runs: [{
+      properties: {
+        complianceScore: 100,
+        severityCounts: {
+          status: 'incomplete',
+          bySeverity: { critical: 1, high: 1, medium: 0, low: 1, info: 1 },
+        },
+      },
+      results: [
+        { level: 'error', properties: { severity: 'Critical', outcome: 'Error' } },
+        { level: 'error', properties: { severity: 'High', outcome: 'Unknown' } },
+        { level: 'note', properties: { severity: 'Low', outcome: 'Note' } },
+        { level: 'warning', properties: { severity: 'Medium', outcome: 'Fail' } },
+      ],
+    }],
+  });
+  assert.equal(scores.status, 'incomplete');
+  assert.equal(scores.unknown, 1);
+  assert.equal(scores.error, 1);
+  assert.equal(scores.bySeverity.low, 1);
+  assert.equal(scores.bySeverity.medium, 1);
+  assert.equal(scores.bySeverity.critical, 0);
+  assert.equal(scores.bySeverity.high, 0);
+  assert.deepEqual(scores.failBySeverity, { critical: 0, high: 0, medium: 1, low: 0, info: 0 });
+  assert.equal(scores.findings, 4);
+  const scanned = [{ summary: { bySeverity: scores.bySeverity, failBySeverity: scores.failBySeverity } }];
+  assert.deepEqual(gateFailures({ failOn: 'high', minScore: null, scanned }), []);
+  assert.deepEqual(gateFailures({ failOn: 'critical', minScore: null, scanned }), []);
+  assert.equal(gateFailures({ failOn: 'medium', minScore: null, scanned }).length, 1);
+  assert.deepEqual(gateFailures({ failOn: 'low', minScore: null, scanned }).length, 1);
+
+  const errorsOnly = readSarifScores({
+    runs: [{
+      properties: { complianceScore: 100 },
+      results: [{ level: 'error', properties: { severity: 'Critical', outcome: 'Error' } }],
+    }],
+  });
+  assert.equal(errorsOnly.status, null);
+  assert.equal(errorsOnly.error, 1);
+  assert.equal(errorsOnly.bySeverity.critical, 0);
+});
+
+test('OpenAPI SARIF example from azcheck-api f42b0bb', () => {
+  const sarif = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'api', 'check-sarif.json'), 'utf8'));
+  const scores = readSarifScores(sarif);
+  assert.equal(scores.complianceScore, 80);
+  assert.equal(scores.governanceScore, 67);
+  assert.equal(scores.status, 'fail');
+  assert.deepEqual(scores.failBySeverity, { critical: 0, high: 2, medium: 1, low: 0, info: 0 });
+  assert.equal(scores.unknown, 0);
+  assert.equal(scores.error, 0);
+  assert.equal(scores.findings, 3);
+  assert.equal(scores.approximate, false);
+  const scanned = [{ summary: { bySeverity: scores.bySeverity, failBySeverity: scores.failBySeverity } }];
+  assert.deepEqual(gateFailures({ failOn: 'critical', minScore: null, scanned }), []);
+  assert.equal(gateFailures({ failOn: 'high', minScore: null, scanned }).length, 1);
 });
 
 test('fail-on and min-score gates', () => {

@@ -1,0 +1,651 @@
+{
+  "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "azcheck-api",
+          "version": "0.2.0",
+          "informationUri": "https://learn.microsoft.com/en-us/azure/security/",
+          "rules": [
+            {
+              "id": "AZR-KV-001",
+              "name": "AZR-KV-001",
+              "shortDescription": {
+                "text": "Key Vault must keep soft delete enabled"
+              },
+              "fullDescription": {
+                "text": "Soft delete is enabled by default on new vaults and protects against accidental secret deletion. A template that sets enableSoftDelete to false turns that protection off."
+              },
+              "helpUri": "https://learn.microsoft.com/en-us/azure/key-vault/general/soft-delete-overview",
+              "help": {
+                "text": "Remove enableSoftDelete or set it to true. Soft delete cannot be disabled on vaults created with current API versions."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "category": "Key Vault",
+                "bundle": false,
+                "includeInScore": true
+              }
+            },
+            {
+              "id": "AZR-KV-002",
+              "name": "AZR-KV-002",
+              "shortDescription": {
+                "text": "Key Vault must have purge protection enabled"
+              },
+              "fullDescription": {
+                "text": "Purge protection stops a soft-deleted vault or object from being purged before the retention period ends. It is not the platform default, so the template has to set it."
+              },
+              "helpUri": "https://learn.microsoft.com/en-us/azure/key-vault/general/soft-delete-overview",
+              "help": {
+                "text": "Set properties.enablePurgeProtection to true. Plan the vault name carefully: purge protection cannot be turned off once enabled."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "category": "Key Vault",
+                "bundle": false,
+                "includeInScore": true
+              }
+            },
+            {
+              "id": "AZR-KV-003",
+              "name": "AZR-KV-003",
+              "shortDescription": {
+                "text": "Key Vault must use Azure RBAC"
+              },
+              "fullDescription": {
+                "text": "Azure RBAC for data plane (enableRbacAuthorization) replaces vault access policies. Creating a vault with apiVersion 2026-02-01 or later defaults the property to true, so an omitted property passes with an Info note. That default applies to create only; an existing access-policy vault is not migrated. Older api versions still default to access policies, so an omitted property fails."
+              },
+              "helpUri": "https://learn.microsoft.com/en-us/azure/key-vault/general/access-control-default",
+              "help": {
+                "text": "Set properties.enableRbacAuthorization to true and grant data-plane roles (for example Key Vault Secrets User) instead of access policies."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "category": "Key Vault",
+                "bundle": false,
+                "includeInScore": true
+              }
+            },
+            {
+              "id": "AZR-KV-004",
+              "name": "AZR-KV-004",
+              "shortDescription": {
+                "text": "Key Vault must disable public network access"
+              },
+              "fullDescription": {
+                "text": "A vault exposed on the public network accepts data-plane calls from any client that can authenticate. The private baseline is publicNetworkAccess Disabled, with access through a private endpoint."
+              },
+              "helpUri": "https://learn.microsoft.com/en-us/azure/key-vault/general/network-security",
+              "help": {
+                "text": "Set properties.publicNetworkAccess to Disabled and add a private endpoint (see AZR-BUNDLE-001). SecuredByPerimeter is also accepted. A firewall-only vault (public network left Enabled) does not pass this rule."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "category": "Key Vault",
+                "bundle": false,
+                "includeInScore": true
+              }
+            },
+            {
+              "id": "AZR-NAME-001",
+              "name": "AZR-NAME-001",
+              "shortDescription": {
+                "text": "Resource names must follow the naming profile"
+              },
+              "fullDescription": {
+                "text": "Default profile uses the Cloud Adoption Framework abbreviation and the component order abbreviation-workload-environment-region-instance, with a 3-digit instance. Storage accounts and container registries concatenate the same components because those names cannot contain hyphens. Microsoft\u2019s own examples are sometimes shorter (an NSG example is nsg-weballow-001); send options.naming.pattern to match your convention. Unresolved ARM expressions are reported at Info until the template is compiled. A missing name is Unknown rather than a naming failure."
+              },
+              "helpUri": "https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ready/azure-best-practices/resource-naming",
+              "help": {
+                "text": "Rename the resource to the profile, or pass options.naming with pattern, workload, environment, region, and abbreviation overrides. Abbreviation list: https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ready/azure-best-practices/resource-abbreviations"
+              },
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "properties": {
+                "category": "Naming",
+                "bundle": false,
+                "includeInScore": false
+              }
+            },
+            {
+              "id": "AZR-TAG-001",
+              "name": "AZR-TAG-001",
+              "shortDescription": {
+                "text": "Required tags must be present"
+              },
+              "fullDescription": {
+                "text": "Checks top-level resources for the tag names in options.requiredTags. The product default is Environment and Owner, which matches examples in the CAF tagging guidance and is not a platform requirement. Send an empty list to skip the rule. Child and extension resources are not tagged by this rule."
+              },
+              "helpUri": "https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ready/azure-best-practices/resource-tagging",
+              "help": {
+                "text": "Add every required tag with a non-empty value. Tag names are compared case-insensitively."
+              },
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "properties": {
+                "category": "Tags",
+                "bundle": false,
+                "includeInScore": false
+              }
+            },
+            {
+              "id": "AZR-BUNDLE-001",
+              "name": "AZR-BUNDLE-001",
+              "shortDescription": {
+                "text": "A private endpoint must target a service whose public network access is disabled"
+              },
+              "fullDescription": {
+                "text": "Cross-resource rule. When a covered PaaS resource sets publicNetworkAccess to Disabled, a Microsoft.Network/privateEndpoints resource in the same submission must target it. SecuredByPerimeter and storage-firewall mode do not trigger this rule. PostgreSQL flexible servers injected into a delegated subnet are excluded. AKS private clusters are covered by AZR-AKS-001 instead of a separate private endpoint resource."
+              },
+              "helpUri": "https://learn.microsoft.com/en-us/azure/private-link/private-endpoint-overview",
+              "help": {
+                "text": "Add a private endpoint whose privateLinkServiceId is the resource id of this service, with the groupId from the private DNS table, and keep it in the same template as the service."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "category": "Private Link",
+                "bundle": true,
+                "includeInScore": true
+              }
+            },
+            {
+              "id": "AZR-BUNDLE-003",
+              "name": "AZR-BUNDLE-003",
+              "shortDescription": {
+                "text": "Key Vault must meet the private baseline"
+              },
+              "fullDescription": {
+                "text": "Rollup of the private Key Vault baseline: soft delete is not disabled, purge protection is on, Azure RBAC is on, and a private endpoint targets the vault. Individual rules still report each gap. This rollup is excluded from the compliance score so the same gap is not counted twice."
+              },
+              "helpUri": "https://learn.microsoft.com/en-us/azure/key-vault/general/private-link-service",
+              "help": {
+                "text": "Set enableSoftDelete to true (or omit it), enablePurgeProtection to true, enableRbacAuthorization to true, and add a private endpoint plus privatelink.vaultcore.azure.net."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "category": "Key Vault",
+                "bundle": true,
+                "includeInScore": false
+              }
+            },
+            {
+              "id": "AZR-DIAG-001",
+              "name": "AZR-DIAG-001",
+              "shortDescription": {
+                "text": "Diagnostic settings must be present"
+              },
+              "fullDescription": {
+                "text": "For a fixed set of resource types, the submission must include a diagnostic setting scoped to the resource (extension type \u2026/providers/diagnosticSettings, or Microsoft.Insights/diagnosticSettings with scope). A setting that explicitly disables every log and metric does not count."
+              },
+              "helpUri": "https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/diagnostic-settings",
+              "help": {
+                "text": "Add a diagnostic setting that enables at least one log or metric category and sends it to Log Analytics, a storage account, or an event hub."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "properties": {
+                "category": "Monitoring",
+                "bundle": false,
+                "includeInScore": false
+              }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "AZR-BUNDLE-001",
+          "level": "error",
+          "message": {
+            "text": "kv-bill-prod-eus-001 sets publicNetworkAccess to Disabled but no private endpoint in this submission targets it. Remediation: Add a private endpoint whose privateLinkServiceId is the resource id of this service, with the groupId from the private DNS table, and keep it in the same template as the service."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "azure-template.json"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "kv-bill-prod-eus-001",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.KeyVault/vaults/kv-bill-prod-eus-001",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "High",
+            "outcome": "Fail"
+          }
+        },
+        {
+          "ruleId": "AZR-BUNDLE-003",
+          "level": "error",
+          "message": {
+            "text": "kv-bill-prod-eus-001 private baseline is incomplete: a private endpoint that targets this vault. Remediation: Set enableSoftDelete to true (or omit it), enablePurgeProtection to true, enableRbacAuthorization to true, and add a private endpoint plus privatelink.vaultcore.azure.net."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "azure-template.json"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "kv-bill-prod-eus-001",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.KeyVault/vaults/kv-bill-prod-eus-001",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "High",
+            "outcome": "Fail"
+          }
+        },
+        {
+          "ruleId": "AZR-DIAG-001",
+          "level": "warning",
+          "message": {
+            "text": "kv-bill-prod-eus-001 has no diagnostic setting in this submission. Remediation: Add a diagnostic setting that enables at least one log or metric category and sends it to Log Analytics, a storage account, or an event hub."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "azure-template.json"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "kv-bill-prod-eus-001",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.KeyVault/vaults/kv-bill-prod-eus-001",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Medium",
+            "outcome": "Fail"
+          }
+        }
+      ],
+      "properties": {
+        "complianceScore": 80,
+        "reportId": "3f0c9a6d2b8e4f7a9c1d5e6f7a8b9c0d",
+        "privacy": "Stateless. The template was evaluated in memory and discarded. Our servers do not store submitted templates, parameters, or outputs. RapidAPI\u0027s gateway may log requests under RapidAPI\u0027s terms.",
+        "governanceScore": 67,
+        "severityCounts": {
+          "complianceScore": 80,
+          "status": "fail",
+          "scoreFormula": "complianceScore is the security score: round(100 * passedChecks / applicableChecks). A check is one security rule applied to one resource. applicableChecks counts passed and failed security checks. Unevaluable ARM expressions are outcome unknown: they are reported at Info, excluded from applicableChecks, and do not lower the score. A rule that throws is an Error finding and does not lower the score. Governance rules (AZR-NAME-001, AZR-TAG-001, AZR-DIAG-001) are reported on governanceScore and excluded from complianceScore. Rollup rule AZR-BUNDLE-003 is reported and excluded from both scores. Score is independent of severityThreshold; that option only hides findings below the threshold. Status is fail when failedChecks is greater than zero, incomplete when failedChecks is zero and unknownChecks is greater than zero, otherwise pass.",
+          "governanceScore": 67,
+          "governanceChecks": 3,
+          "governancePassed": 2,
+          "governanceFailed": 1,
+          "applicableChecks": 5,
+          "passedChecks": 4,
+          "failedChecks": 1,
+          "unknownChecks": 0,
+          "resourceCount": 1,
+          "findingCount": 3,
+          "suppressedByThreshold": 0,
+          "bySeverity": {
+            "critical": 0,
+            "high": 2,
+            "medium": 1,
+            "low": 0,
+            "info": 0
+          },
+          "rules": [
+            {
+              "ruleId": "AZR-KV-001",
+              "status": "pass",
+              "checks": 1,
+              "passed": 1,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-KV-002",
+              "status": "pass",
+              "checks": 1,
+              "passed": 1,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-KV-003",
+              "status": "pass",
+              "checks": 1,
+              "passed": 1,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-KV-004",
+              "status": "pass",
+              "checks": 1,
+              "passed": 1,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-ST-001",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-ST-002",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-ST-003",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-ST-004",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-ST-005",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-WEB-001",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-WEB-002",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-WEB-003",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-WEB-004",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-WEB-005",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-SQL-001",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-SQL-002",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-SQL-003",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-SQL-004",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-COSMOS-001",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-COSMOS-002",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-MSG-001",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-MSG-002",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-MSG-003",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-REDIS-001",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-REDIS-002",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-ACR-001",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-ACR-002",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-AKS-001",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-AKS-002",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-AKS-003",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-AKS-004",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-PG-001",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-NSG-001",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-NAME-001",
+              "status": "pass",
+              "checks": 1,
+              "passed": 1,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-TAG-001",
+              "status": "pass",
+              "checks": 1,
+              "passed": 1,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-BUNDLE-001",
+              "status": "fail",
+              "checks": 1,
+              "passed": 0,
+              "failed": 1,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-BUNDLE-002",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-BUNDLE-003",
+              "status": "fail",
+              "checks": 1,
+              "passed": 0,
+              "failed": 1,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-DIAG-001",
+              "status": "fail",
+              "checks": 1,
+              "passed": 0,
+              "failed": 1,
+              "unknown": 0
+            }
+          ],
+          "inputKind": "envelope"
+        }
+      }
+    }
+  ]
+}

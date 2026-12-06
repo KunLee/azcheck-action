@@ -83,5 +83,5 @@ jobs:
           assert 'test/fixtures/infra/main.bicep' in uris, uris
           PY
           test "${{ steps.azcheck.outputs.sarif-file }}" = "azcheck.sarif"
-          test "${{ steps.azcheck.outputs.findings }}" = "1"
+          test "${{ steps.azcheck.outputs.findings }}" = "3"
           test "${{ steps.azcheck.outputs.min-compliance-score }}" = "80"

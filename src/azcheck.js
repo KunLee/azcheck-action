@@ -664,18 +664,66 @@ function statusFromOutcomes(sarif) {
   let recognized = 0;
   let fail = false;
   let unknown = false;
+  let error = false;
   for (const result of results) {
     const outcome = normalizeOutcome(result.properties && result.properties.outcome);
     if (!outcome) continue;
     recognized += 1;
     if (outcome === 'fail') fail = true;
     else if (outcome === 'unknown') unknown = true;
+    else if (outcome === 'error') error = true;
   }
   if (recognized === 0) return null;
+  // Same order as the API: failed checks, then unknown checks. An Error
+  // finding does not lower the score and is not a pass.
   if (fail) return 'fail';
   if (unknown) return 'incomplete';
+  if (error) return null;
   if (recognized === results.length) return 'pass';
   return null;
+}
+
+function severityOfResult(result) {
+  const fromProperty = result.properties && normalizeSeverity(result.properties.severity);
+  if (fromProperty) return { severity: fromProperty, approximate: false };
+  const level = String(result.level || 'none').trim().toLowerCase();
+  return { severity: LEVEL_TO_SEVERITY[level] || 'info', approximate: true };
+}
+
+// Outcome is Title case on the API (Fail, Unknown, Error, Note) and compared
+// case-insensitively. Only Fail feeds fail-on. Unknown and Error are counted
+// on their own. Note is shown in its severity column and does not fail the step.
+function countsFromOutcomes(sarif) {
+  const results = resultList(sarif);
+  if (!results.some((result) => normalizeOutcome(result.properties && result.properties.outcome))) {
+    return null;
+  }
+  const display = emptySeverityCounts();
+  const failOnly = emptySeverityCounts();
+  let unknown = 0;
+  let error = 0;
+  let approximate = false;
+  for (const result of results) {
+    const outcome = normalizeOutcome(result.properties && result.properties.outcome);
+    if (outcome === 'unknown') {
+      unknown += 1;
+      continue;
+    }
+    if (outcome === 'error') {
+      error += 1;
+      continue;
+    }
+    const classified = severityOfResult(result);
+    if (classified.approximate) approximate = true;
+    if (outcome === 'note') {
+      display[classified.severity] += 1;
+      continue;
+    }
+    // Fail, or a result with no outcome in a report that otherwise has them.
+    failOnly[classified.severity] += 1;
+    display[classified.severity] += 1;
+  }
+  return { display, failOnly, unknown, error, approximate };
 }
 
 function noticeMessages(properties) {
@@ -732,21 +780,42 @@ function readSarifScores(sarif) {
   if (complianceScore === null) {
     throw new Error('SARIF run properties did not include complianceScore.');
   }
-  const fromProperties = countsFromRunProperties(properties);
-  const derived = fromProperties ? null : countsFromResults(sarif);
-  const bySeverity = fromProperties || derived.counts;
   const governanceScore = numericScore(properties.governanceScore);
   const summary = properties.severityCounts;
   const status = normalizeStatus(summary && typeof summary === 'object' ? summary.status : null)
     || statusFromOutcomes(sarif);
+  const fromOutcomes = countsFromOutcomes(sarif);
+  let bySeverity;
+  let failBySeverity;
+  let unknown = 0;
+  let error = 0;
+  let approximate = false;
+  if (fromOutcomes) {
+    bySeverity = fromOutcomes.display;
+    failBySeverity = fromOutcomes.failOnly;
+    unknown = fromOutcomes.unknown;
+    error = fromOutcomes.error;
+    approximate = fromOutcomes.approximate;
+  } else {
+    const fromProperties = countsFromRunProperties(properties);
+    const derived = fromProperties ? null : countsFromResults(sarif);
+    bySeverity = fromProperties || derived.counts;
+    failBySeverity = bySeverity;
+    approximate = derived ? derived.approximate : false;
+  }
+  const severityTotal = ['critical', 'high', 'medium', 'low', 'info']
+    .reduce((total, name) => total + bySeverity[name], 0);
   return {
     complianceScore,
     governanceScore,
     bySeverity,
+    failBySeverity,
+    unknown,
+    error,
     status,
     notices: noticeMessages(properties),
-    approximate: derived ? derived.approximate : false,
-    findings: ['critical', 'high', 'medium', 'low', 'info'].reduce((total, name) => total + bySeverity[name], 0),
+    approximate,
+    findings: severityTotal + unknown + error,
   };
 }
 
@@ -758,8 +827,9 @@ function findingCountOf(summary) {
 
 function severityAtOrAbove(summary, failOn) {
   const minimum = SEVERITY_RANK[failOn];
+  const counts = (summary && (summary.failBySeverity || summary.bySeverity)) || {};
   return Object.entries(SEVERITY_RANK).some(([name, rank]) => (
-    rank >= minimum && severityCount(summary && summary.bySeverity, name) > 0
+    rank >= minimum && severityCount(counts, name) > 0
   ));
 }
 
@@ -816,13 +886,13 @@ function renderSummary({ scanned, skipped, errors }) {
   if (scanned.length === 0) {
     lines.push('No templates were scanned.', '');
   } else {
-    lines.push('| File | Compliance | Governance | Status | Critical | High | Medium | Low | Info |');
-    lines.push('| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |');
+    lines.push('| File | Compliance | Governance | Status | Critical | High | Medium | Low | Info | Unknown | Error |');
+    lines.push('| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
     for (const file of scanned) {
       const by = file.summary.bySeverity || {};
       const governance = file.governanceScore === null || file.governanceScore === undefined ? 'n/a' : file.governanceScore;
       const status = file.status || 'n/a';
-      lines.push(`| ${markdownCell(file.rel)} | ${file.complianceScore} | ${governance} | ${markdownCell(status)} | ${severityCount(by, 'critical')} | ${severityCount(by, 'high')} | ${severityCount(by, 'medium')} | ${severityCount(by, 'low')} | ${severityCount(by, 'info')} |`);
+      lines.push(`| ${markdownCell(file.rel)} | ${file.complianceScore} | ${governance} | ${markdownCell(status)} | ${severityCount(by, 'critical')} | ${severityCount(by, 'high')} | ${severityCount(by, 'medium')} | ${severityCount(by, 'low')} | ${severityCount(by, 'info')} | ${file.unknown || 0} | ${file.error || 0} |`);
     }
     lines.push('');
   }
@@ -1113,11 +1183,13 @@ async function scan(env, deps, key, log) {
       sarifParts.push({ rel: pair.template.rel, sarif: rewritten });
       const row = {
         rel: pair.template.rel,
-        summary: { bySeverity: scores.bySeverity },
+        summary: { bySeverity: scores.bySeverity, failBySeverity: scores.failBySeverity },
         complianceScore: scores.complianceScore,
         governanceScore: scores.governanceScore,
         status: scores.status,
         notices: scores.notices,
+        unknown: scores.unknown,
+        error: scores.error,
         approximate: scores.approximate,
         findings: scores.findings,
       };
@@ -1125,7 +1197,7 @@ async function scan(env, deps, key, log) {
       const by = scores.bySeverity;
       const governance = scores.governanceScore === null ? 'n/a' : scores.governanceScore;
       const status = scores.status || 'n/a';
-      log.info(`${pair.template.rel} compliance=${row.complianceScore} governance=${governance} status=${status} critical=${by.critical} high=${by.high} medium=${by.medium} low=${by.low} info=${by.info}`);
+      log.info(`${pair.template.rel} compliance=${row.complianceScore} governance=${governance} status=${status} critical=${by.critical} high=${by.high} medium=${by.medium} low=${by.low} info=${by.info} unknown=${scores.unknown} error=${scores.error}`);
       if (scores.approximate) {
         log.warn(`${pair.template.rel}: severity counts are approximate because SARIF level was used.`);
       }

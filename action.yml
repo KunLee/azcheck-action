@@ -17,7 +17,7 @@ inputs:
     required: false
     default: ''
   fail-on:
-    description: 'Fail the step when a finding is at or above this severity: none, low, medium, high, or critical. Without per-result severity, SARIF error is treated as critical and note as low.'
+    description: 'Fail the step when an outcome Fail finding is at or above this severity: none, low, medium, high, or critical. Unknown, Error, and Note do not trip fail-on. Without per-result outcome, SARIF error is treated as critical and note as low.'
     required: false
     default: high
   min-score:

@@ -17,6 +17,8 @@ function copyFixtures(destination) {
   fs.writeFileSync(path.join(destination, 'node_modules', 'pkg', 'hidden.bicep'), "param name string = 'hidden'\n");
 }
 
+const openApiSarif = JSON.parse(fs.readFileSync(path.join(root, 'test', 'fixtures', 'api', 'check-sarif.json'), 'utf8'));
+
 function sarifFor(artifactUri) {
   const driver = {
     name: 'azcheck-api',
@@ -25,40 +27,7 @@ function sarifFor(artifactUri) {
     rules: [],
   };
   if (artifactUri.endsWith('.bicep')) {
-    driver.rules = [{ id: 'AZR-ST-005', shortDescription: { text: 'Public network access' } }];
-    return {
-      $schema: 'https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json',
-      version: '2.1.0',
-      runs: [{
-        tool: { driver },
-        properties: {
-          complianceScore: 80,
-          governanceScore: 70,
-          reportId: 'bicep',
-          privacy: 'Templates are not stored.',
-          notices: ['Storage account name was copied through.'],
-          severityCounts: {
-            complianceScore: 80,
-            status: 'fail',
-            governanceScore: 70,
-            findingCount: 1,
-            bySeverity: { critical: 0, high: 1, medium: 0, low: 0, info: 0 },
-          },
-        },
-        results: [{
-          ruleId: 'AZR-ST-005',
-          level: 'error',
-          properties: { severity: 'High', outcome: 'fail' },
-          message: { text: 'Storage allows public network access.' },
-          locations: [{
-            physicalLocation: {
-              artifactLocation: { uri: 'azure-template.json' },
-              region: { startLine: 1 },
-            },
-          }],
-        }],
-      }],
-    };
+    return JSON.parse(JSON.stringify(openApiSarif));
   }
   if (artifactUri.endsWith('app.json')) {
     driver.rules = [{ id: 'AZR-KV-004', shortDescription: { text: 'Key Vault public network' } }];
@@ -71,6 +40,7 @@ function sarifFor(artifactUri) {
           governanceScore: 60,
           reportId: 'app',
           privacy: 'Templates are not stored.',
+          notices: ['Key Vault name was copied through.'],
           severityCounts: {
             complianceScore: 100,
             status: 'fail',
@@ -82,7 +52,7 @@ function sarifFor(artifactUri) {
         results: [{
           ruleId: 'AZR-KV-004',
           level: 'error',
-          properties: { severity: 'Critical', outcome: 'fail' },
+          properties: { severity: 'Critical', outcome: 'Fail' },
           message: { text: 'Key Vault allows public network access.' },
           locations: [{
             physicalLocation: {
@@ -103,28 +73,39 @@ function sarifFor(artifactUri) {
         governanceScore: 100,
         reportId: 'arm',
         privacy: 'Templates are not stored.',
-        notices: ['One copy loop was truncated.'],
-        severityCounts: {
-          complianceScore: 100,
-          status: 'incomplete',
-          governanceScore: 100,
-          findingCount: 1,
-          unknownChecks: 1,
-          bySeverity: { critical: 0, high: 0, medium: 0, low: 0, info: 1 },
-        },
-      },
-      results: [{
-        ruleId: 'AZR-EXPR-001',
-        level: 'note',
-        properties: { severity: 'Info', outcome: 'unknown' },
-        message: { text: 'An expression could not be evaluated.' },
-        locations: [{
-          physicalLocation: {
-            artifactLocation: { uri: 'azure-template.json' },
-            region: { startLine: 1 },
+          notices: ['One copy loop was truncated.'],
+          severityCounts: {
+            complianceScore: 100,
+            status: 'incomplete',
+            governanceScore: 100,
+            findingCount: 2,
+            unknownChecks: 1,
+            bySeverity: { critical: 1, high: 0, medium: 0, low: 0, info: 1 },
           },
+        },
+        results: [{
+          ruleId: 'AZR-EXPR-001',
+          level: 'note',
+          properties: { severity: 'Info', outcome: 'Unknown' },
+          message: { text: 'An expression could not be evaluated.' },
+          locations: [{
+            physicalLocation: {
+              artifactLocation: { uri: 'azure-template.json' },
+              region: { startLine: 1 },
+            },
+          }],
+        }, {
+          ruleId: 'AZR-RULE-ERR',
+          level: 'error',
+          properties: { severity: 'Critical', outcome: 'Error' },
+          message: { text: 'A rule threw while evaluating this template.' },
+          locations: [{
+            physicalLocation: {
+              artifactLocation: { uri: 'azure-template.json' },
+              region: { startLine: 1 },
+            },
+          }],
         }],
-      }],
     }],
   };
 }
@@ -260,19 +241,20 @@ async function main() {
     }
     assert(uris.includes('infra/main.bicep'), `SARIF did not point at the Bicep source: ${uris.join(', ')}`);
     assert(!uris.includes('azure-template.json'), 'SARIF still uses the API default artifact uri');
-    assert(sarif.runs[0].results.some((result) => result.ruleId === 'AZR-ST-005'), 'expected the Bicep finding to be merged');
+    assert(sarif.runs[0].results.some((result) => result.ruleId === 'AZR-BUNDLE-001' && result.properties.outcome === 'Fail'), 'expected the OpenAPI Fail finding to be merged');
 
     const summaryText = fs.readFileSync(summary, 'utf8');
     assert(summaryText.includes('infra/main.bicep'), 'summary is missing the Bicep file');
+    assert(summaryText.includes('| Unknown | Error |'), 'summary is missing Unknown and Error columns');
     assert(summaryText.includes('| 80 |'), 'summary is missing the compliance score');
-    assert(summaryText.includes('| 70 |'), 'summary is missing the governance score');
+    assert(summaryText.includes('| 67 |'), 'summary is missing the governance score from the OpenAPI example');
     assert(summaryText.includes('| 60 |'), 'summary is missing the Key Vault governance score');
     assert(!summaryText.includes(SECRET), 'summary contains the API key');
     const outputText = fs.readFileSync(output, 'utf8');
-    assert(outputText.includes('findings=3'), outputText);
+    assert(outputText.includes('findings=6'), outputText);
     assert(summaryText.includes('incomplete'), 'a score of 100 must not be shown as pass when status is incomplete');
-    assert(summaryText.includes('Storage account name was copied through.'), 'summary dropped SARIF notices');
-    assert(sarif.runs[0].properties.notices.some((notice) => notice.uri === 'infra/main.bicep' && notice.message.includes('Storage account name')), 'merged SARIF dropped notices');
+    assert(summaryText.includes('Key Vault name was copied through.'), 'summary dropped SARIF notices');
+    assert(sarif.runs[0].properties.notices.some((notice) => notice.uri === 'nested/app.json' && notice.message.includes('Key Vault name')), 'merged SARIF dropped notices');
     assert(outputText.includes('min-compliance-score=80'), outputText);
     assert(!outputText.includes(SECRET), 'GITHUB_OUTPUT contains the API key');
 

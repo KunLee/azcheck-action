@@ -70,7 +70,7 @@ The key is masked with `::add-mask::`. It is removed from the log, the SARIF fil
 | `rapidapi-key` | yes | | RapidAPI key. Pass `${{ secrets.RAPIDAPI_KEY }}`. |
 | `path` | no | `**/*.bicep,**/azuredeploy.json` | Comma- or newline-separated globs. Matching `.bicep` files are compiled. JSON is checked when `$schema` contains `deploymentTemplate` or the file is named `azuredeploy.json`. With the default globs, every other JSON file in the workspace whose `$schema` contains `deploymentTemplate` is included too. Bicep-generated JSON beside a same-stem `.bicep` file is skipped. An exact path may be a resource array. `*.parameters.json` and `*.bicepparam` are never treated as templates. `node_modules` and `.git` are skipped. Only `.bicep`, `.json`, `.bicepparam`, and exact paths are opened. |
 | `parameters-file` | no | empty | Empty pairs each template with a sibling `*.bicepparam` (preferred for Bicep) or `*.parameters.json`. One path applies that file to every template. Lines of `template=parameters` map specific files; unmapped templates still use a sibling. A glob pairs parameter files that share the template's directory and basename. |
-| `fail-on` | no | `high` | `none`, `low`, `medium`, `high`, or `critical`. The step fails when any finding is at or above that severity. See the severity limit below. |
+| `fail-on` | no | `high` | `none`, `low`, `medium`, `high`, or `critical`. The step fails when an outcome `Fail` finding is at or above that severity. `Unknown`, `Error`, and `Note` do not trip the gate. See the severity limit below. |
 | `min-score` | no | empty | Integer 0–100. The step fails when any scanned template has a security `complianceScore` below it. Empty disables the score gate. |
 | `oversize` | no | `fail` | `fail` or `warn`. A template over 2 MB is not sent. `fail` exits non-zero. `warn` records a warning and continues. |
 | `sarif-file` | no | `azcheck.sarif` | Repository-relative output path of the merged SARIF file. |
@@ -98,17 +98,15 @@ parameters-file: |
 
 `complianceScore` counts security rules. `governanceScore` counts naming, tags, and diagnostics. Both are numbers on the SARIF run properties (`runs[0].properties`). When `governanceScore` is absent the table shows `n/a`. The score is not taken from inside `severityCounts`.
 
-[azcheck-api PR 7](https://github.com/KunLee/azcheck-api/pull/7) (not deployed yet) adds `runs[0].properties.severityCounts`, which is the full JSON `summary` object. Counts come from `severityCounts.bySeverity` (`critical`, `high`, `medium`, `low`, `info`). Each result also has `properties.severity` in Title case (`Critical`, `High`, `Medium`, `Low`, `Info`); the action compares that value case-insensitively.
+[azcheck-api PR 7](https://github.com/KunLee/azcheck-api/pull/7) (not deployed yet) adds `runs[0].properties.severityCounts`, which is the full JSON `summary` object. `severityCounts.status` is `pass`, `incomplete`, or `fail`. The job summary shows that value. A compliance score of 100 is not treated as pass: unknown checks are excluded from the score, so the status can still be `incomplete`. When `status` is absent, result outcomes are used: any `Fail` is `fail`, otherwise any `Unknown` is `incomplete`, and `Error` is not treated as pass. With neither field, the status is `n/a`.
 
-Severity counts, in order:
+Each result has `properties.severity` in Title case (`Critical`, `High`, `Medium`, `Low`, `Info`) and `properties.outcome` in Title case (`Fail`, `Unknown`, `Error`, `Note`). Both are compared case-insensitively. Only `Fail` counts toward `fail-on`. `Unknown` and `Error` are their own columns in the job summary and are left out of the five severity counts. `Note` is shown in its severity column and does not trip `fail-on`.
 
-1. `runs[0].properties.severityCounts.bySeverity`. These counts are exact, and `fail-on` uses them. A flat `severityCounts` or `runs[0].properties.bySeverity` that already holds the five count keys is still accepted.
-2. Otherwise each result's `properties.severity`. Title case and any other capitalization count the same. A result that carries this field is counted exactly.
-`severityCounts.status` is `pass`, `incomplete`, or `fail`. The job summary shows that value. A compliance score of 100 is not treated as pass: unknown checks are excluded from the score, so the status can still be `incomplete`. When `status` is absent, a result `properties.outcome` of `fail` or `unknown` is used (`fail`, or `incomplete` when the only gaps are `unknown`). With neither field, the status is `n/a`.
+When any result has `properties.outcome`, those per-result values decide the counts. Otherwise counts come from, in order:
 
-`runs[0].properties.notices` is kept on the merged SARIF as `{ uri, message }` and listed in the job summary.
-
-3. Otherwise the SARIF level is mapped **conservatively**, and the job summary says the counts are approximate, because the API collapses Critical and High to `error`, and Low and Info to `note`:
+1. `runs[0].properties.severityCounts.bySeverity`. A flat `severityCounts` or `runs[0].properties.bySeverity` that already holds the five count keys is still accepted. With no per-result outcome, `fail-on` uses these counts.
+2. Each result's `properties.severity`. Title case and any other capitalization count the same.
+3. The SARIF level, mapped **conservatively**. The job summary says the counts are approximate, because the API collapses Critical and High to `error`, and Low and Info to `note`:
 
 | SARIF level | Counted as | Why |
 | --- | --- | --- |
@@ -117,7 +115,9 @@ Severity counts, in order:
 | `note` | low | The finding may be low. `fail-on: low` also fails on Info findings, including unevaluable-expression notices that the API keeps out of the score. |
 | `none` | info | Info does not fail the step. |
 
-`fail-on: high`, `fail-on: medium`, and `fail-on: none` still match those collapsed levels: an `error` is at least high, and a `warning` is medium. When `properties.severity` or `severityCounts.bySeverity` is present, Info and Low stay separate, and `fail-on: critical` fires only for critical. The job summary is a markdown table of file, compliance score, governance score, status, and those severity counts.
+`fail-on: high`, `fail-on: medium`, and `fail-on: none` still match those collapsed levels: an `error` is at least high, and a `warning` is medium. When `properties.severity` is present, Info and Low stay separate, and `fail-on: critical` fires only for a `Fail` whose severity is critical. The job summary is a markdown table of file, compliance score, governance score, status, the five severity counts, and separate Unknown and Error counts.
+
+`runs[0].properties.notices` is kept on the merged SARIF as `{ uri, message }` and listed in the job summary.
 
 ## Privacy
 

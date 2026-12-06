@@ -5,8 +5,10 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const test = require('node:test');
+const crypto = require('crypto');
 const {
   BICEP_VERSION,
+  BICEP_SHA256,
   DEFAULT_PATH,
   MAX_BODY_BYTES,
   bicepAssetName,
@@ -17,6 +19,8 @@ const {
   ensureBicep,
   extractJson,
   gateFailures,
+  input,
+  inputEnvName,
   isValidArtifactUri,
   matchGlob,
   mergeSarif,
@@ -79,10 +83,28 @@ test('discovery keeps ARM templates and leaves parameters and notes alone', asyn
   fs.writeFileSync(path.join(workspace, 'notes.json'), '{"note":true}\n');
   fs.writeFileSync(path.join(workspace, 'node_modules', 'pkg', 'hidden.bicep'), 'param name string\n');
   fs.writeFileSync(path.join(workspace, 'resources.json'), '[{"type":"Microsoft.Storage/storageAccounts","apiVersion":"2023-01-01"}]\n');
+  fs.writeFileSync(path.join(workspace, 'payload.txt'), '[{"type":"Microsoft.Storage/storageAccounts","apiVersion":"2023-01-01"}]\n');
+  fs.writeFileSync(path.join(workspace, 'infra', 'main.json'), `${JSON.stringify({
+    $schema: 'https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#',
+    metadata: { _generator: { name: 'bicep', version: '0.49.2' } },
+    resources: [],
+  })}\n`);
+  fs.mkdirSync(path.join(workspace, 'other'));
+  fs.writeFileSync(path.join(workspace, 'other', 'compiled.json'), `${JSON.stringify({
+    $schema: 'https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#',
+    metadata: { _generator: { name: 'bicep' } },
+    resources: [],
+  })}\n`);
 
   const found = await discoverTemplates(workspace, DEFAULT_PATH);
-  assert.deepEqual(found.templates.map((file) => file.rel), ['app.json', 'infra/azuredeploy.json', 'infra/main.bicep']);
+  assert.deepEqual(found.templates.map((file) => file.rel), ['app.json', 'infra/azuredeploy.json', 'infra/main.bicep', 'other/compiled.json']);
+  assert.ok(found.notices.some((notice) => notice.includes('infra/main.json') && notice.includes('infra/main.bicep')));
   assert.deepEqual(found.parameterFiles, ['infra/azuredeploy.parameters.json', 'infra/main.bicepparam']);
+
+  const explicitJson = await discoverTemplates(workspace, 'infra/main.json');
+  assert.deepEqual(explicitJson.templates.map((file) => file.rel), ['infra/main.json']);
+  const exactText = await discoverTemplates(workspace, 'payload.txt');
+  assert.deepEqual(exactText.templates.map((file) => file.rel), ['payload.txt']);
 
   const exact = await discoverTemplates(workspace, 'resources.json');
   assert.deepEqual(exact.templates.map((file) => file.rel), ['resources.json']);
@@ -201,7 +223,13 @@ test('SARIF properties supply scores, with a fallback when the new fields are ab
       properties: {
         complianceScore: 80,
         governanceScore: 70,
-        severityCounts: { critical: 1, high: 2, medium: 0, low: 0, info: 4 },
+        severityCounts: {
+          complianceScore: 1,
+          governanceScore: 2,
+          status: 'fail',
+          findingCount: 7,
+          bySeverity: { critical: 1, high: 2, medium: 0, low: 0, info: 4 },
+        },
       },
       results: [{ level: 'error', properties: { severity: 'Low' } }],
     }],
@@ -225,7 +253,46 @@ test('SARIF properties supply scores, with a fallback when the new fields are ab
     }],
   });
   assert.equal(derived.governanceScore, null);
-  assert.deepEqual(derived.bySeverity, { critical: 1, high: 1, medium: 1, low: 1, info: 1 });
+  assert.deepEqual(derived.bySeverity, { critical: 2, high: 0, medium: 1, low: 1, info: 1 });
+
+  const named = readSarifScores({
+    runs: [{
+      properties: { complianceScore: 70, bySeverity: { critical: 0, high: 3, medium: 0, low: 0, info: 0 } },
+      results: [{ level: 'error' }],
+    }],
+  });
+  assert.equal(named.bySeverity.high, 3);
+  assert.equal(named.bySeverity.critical, 0);
+
+  const flat = readSarifScores({
+    runs: [{
+      properties: {
+        complianceScore: 80,
+        governanceScore: null,
+        severityCounts: { critical: 0, high: 1, medium: 0, low: 0, info: 0 },
+      },
+      results: [],
+    }],
+  });
+  assert.equal(flat.bySeverity.high, 1);
+  assert.equal(flat.governanceScore, null);
+
+  const exact = readSarifScores({
+    runs: [{
+      properties: { complianceScore: 50 },
+      results: [
+        { level: 'error', properties: { severity: 'High' } },
+        { level: 'note', properties: { severity: 'Info' } },
+        { level: 'warning', properties: { severity: 'HIGH' } },
+      ],
+    }],
+  });
+  assert.deepEqual(exact.bySeverity, { critical: 0, high: 2, medium: 0, low: 0, info: 1 });
+  assert.deepEqual(gateFailures({
+    failOn: 'critical',
+    minScore: null,
+    scanned: [{ summary: { bySeverity: exact.bySeverity }, complianceScore: 50 }],
+  }), []);
 
   assert.throws(() => readSarifScores({ runs: [{ properties: {}, results: [] }] }), /complianceScore/);
 });
@@ -253,6 +320,21 @@ test('Retry-After accepts delta seconds and HTTP dates', () => {
   const now = Date.parse('2026-12-06T00:00:00Z');
   assert.equal(parseRetryAfter('Sun, 06 Dec 2026 00:00:02 GMT', now), 2000);
   assert.equal(parseRetryAfter('Sat, 05 Dec 2026 00:00:00 GMT', now), 0);
+});
+
+test('action inputs keep hyphens, matching GitHub INPUT_ names', () => {
+  const text = fs.readFileSync(path.join(root, 'action.yml'), 'utf8');
+  const section = text.split(/^inputs:\n/m)[1].split(/^outputs:\n/m)[0];
+  const names = [...section.matchAll(/^  ([A-Za-z0-9-]+):/gm)].map((match) => match[1]);
+  assert.deepEqual(names, ['rapidapi-key', 'path', 'parameters-file', 'fail-on', 'min-score', 'sarif-file', 'api-host']);
+  const env = {};
+  for (const name of names) env[inputEnvName(name)] = `value-for-${name}`;
+  for (const name of names) {
+    assert.equal(inputEnvName(name), `INPUT_${name.toUpperCase()}`);
+    assert.equal(input(env, name), `value-for-${name}`);
+  }
+  assert.equal(input({ INPUT_RAPIDAPI_KEY: 'underscore', 'INPUT_RAPIDAPI-KEY': 'hyphen' }, 'rapidapi-key'), 'hyphen');
+  assert.equal(input({ INPUT_FAIL_ON: 'low' }, 'fail-on'), '');
 });
 
 test('retries 429 and 503 and does not retry a 400', async () => {
@@ -312,6 +394,80 @@ test('retries 429 and 503 and does not retry a 400', async () => {
     /invalid_request/,
   );
   assert.equal(rejected.calls.length, 1);
+
+  const gateway = mockFetch([
+    { status: 502, body: 'bad gateway' },
+    { status: 504, headers: { 'retry-after': '0' }, body: 'timeout' },
+    { status: 200, body: '{"ok":true}' },
+  ]);
+  const gatewayWaits = [];
+  await postCheck({
+    origin: 'https://azcheck.p.rapidapi.com',
+    host: 'azcheck.p.rapidapi.com',
+    key: 'k',
+    body: '{}',
+    format: 'sarif',
+    artifactUri: 'infra/main.bicep',
+    fetchImpl: gateway,
+    sleepImpl: async (ms) => { gatewayWaits.push(ms); },
+  });
+  assert.equal(gateway.calls.length, 3);
+  assert.deepEqual(gatewayWaits, [1000, 0]);
+
+  let networkCalls = 0;
+  const networkWaits = [];
+  await postCheck({
+    origin: 'https://azcheck.p.rapidapi.com',
+    host: 'azcheck.p.rapidapi.com',
+    key: 'k',
+    body: '{}',
+    format: 'sarif',
+    artifactUri: 'infra/main.bicep',
+    fetchImpl: async () => {
+      networkCalls += 1;
+      if (networkCalls === 1) throw new Error('ECONNRESET');
+      return { status: 200, headers: headers({}), text: async () => '{"ok":true}' };
+    },
+    sleepImpl: async (ms) => { networkWaits.push(ms); },
+  });
+  assert.equal(networkCalls, 2);
+  assert.deepEqual(networkWaits, [1000]);
+
+  const quotaHeader = mockFetch([
+    { status: 429, headers: { 'x-ratelimit-requests-remaining': '0', 'retry-after': '30' }, body: '{"detail":"slow down"}' },
+    { status: 200, body: '{"ok":true}' },
+  ]);
+  await assert.rejects(
+    () => postCheck({
+      origin: 'https://azcheck.p.rapidapi.com',
+      host: 'azcheck.p.rapidapi.com',
+      key: 'k',
+      body: '{}',
+      format: 'sarif',
+      artifactUri: 'infra/main.bicep',
+      fetchImpl: quotaHeader,
+      sleepImpl: async () => { throw new Error('should not sleep'); },
+    }),
+    /monthly quota exceeded, upgrade the plan/,
+  );
+  assert.equal(quotaHeader.calls.length, 1);
+
+  const quotaBody = mockFetch([
+    { status: 429, body: JSON.stringify({ detail: 'You have exceeded the MONTHLY quota for Requests on your current plan' }) },
+  ]);
+  await assert.rejects(
+    () => postCheck({
+      origin: 'https://azcheck.p.rapidapi.com',
+      host: 'azcheck.p.rapidapi.com',
+      key: 'k',
+      body: '{}',
+      format: 'sarif',
+      fetchImpl: quotaBody,
+      sleepImpl: async () => { throw new Error('should not sleep'); },
+    }),
+    /monthly quota exceeded/,
+  );
+  assert.equal(quotaBody.calls.length, 1);
 });
 
 test('backoff is used when Retry-After is missing and attempts are capped', async () => {
@@ -363,14 +519,20 @@ test('CI installer pins the same Bicep version as the action', () => {
   const script = fs.readFileSync(path.join(root, 'scripts', 'ci-install-bicep.sh'), 'utf8');
   assert.match(script, new RegExp(`version="${BICEP_VERSION}"`));
   assert.match(script, /bicep-linux-x64/);
+  assert.match(script, new RegExp(BICEP_SHA256['bicep-linux-x64']));
 });
 
 test('downloads a Bicep CLI when bicep and Azure CLI are missing', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'azcheck-bicep-'));
   const script = '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "Bicep CLI version test"; exit 0; fi\nexit 1\n';
+  const digest = crypto.createHash('sha256').update(Buffer.from(script)).digest('hex');
   let requested = '';
   const tool = await ensureBicep({ RUNNER_TEMP: dir }, {
     probe: async () => false,
+    platform: 'linux',
+    arch: 'x64',
+    musl: false,
+    sha256: { 'bicep-linux-x64': digest },
     fetch: async (url) => {
       requested = url;
       return { ok: true, status: 200, arrayBuffer: async () => Buffer.from(script) };
@@ -388,14 +550,25 @@ test('redacts the API key and an empty workspace still writes SARIF', async () =
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'azcheck-empty-'));
   const output = path.join(workspace, 'output.txt');
   const summary = path.join(workspace, 'summary.md');
-  const code = await run({
-    INPUT_RAPIDAPI_KEY: 'super-secret',
-    INPUT_FAIL_ON: 'none',
-    INPUT_PATH: DEFAULT_PATH,
-    GITHUB_WORKSPACE: workspace,
-    GITHUB_OUTPUT: output,
-    GITHUB_STEP_SUMMARY: summary,
-  });
+  const lines = [];
+  const original = console.log;
+  console.log = (...args) => {
+    lines.push(args.map(String).join(' '));
+    original(...args);
+  };
+  let code;
+  try {
+    code = await run({
+      'INPUT_RAPIDAPI-KEY': 'super-secret',
+      'INPUT_FAIL-ON': 'none',
+      INPUT_PATH: DEFAULT_PATH,
+      GITHUB_WORKSPACE: workspace,
+      GITHUB_OUTPUT: output,
+      GITHUB_STEP_SUMMARY: summary,
+    });
+  } finally {
+    console.log = original;
+  }
   assert.equal(code, 0);
   const sarif = JSON.parse(fs.readFileSync(path.join(workspace, 'azcheck.sarif'), 'utf8'));
   assert.equal(sarif.version, '2.1.0');
@@ -406,10 +579,11 @@ test('redacts the API key and an empty workspace still writes SARIF', async () =
   assert.match(written, /min-compliance-score=\n/);
   assert.equal(written.includes('super-secret'), false);
   assert.match(fs.readFileSync(summary, 'utf8'), /No templates were scanned/);
+  assert.ok(lines.some((line) => line.startsWith('::warning::') && line.includes('No templates were found.')));
 
   const escaped = await run({
-    INPUT_RAPIDAPI_KEY: 'super-secret',
-    INPUT_SARIF_FILE: '../out.sarif',
+    'INPUT_RAPIDAPI-KEY': 'super-secret',
+    'INPUT_SARIF-FILE': '../out.sarif',
     GITHUB_WORKSPACE: workspace,
   });
   assert.equal(escaped, 1);

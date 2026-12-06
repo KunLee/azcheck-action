@@ -17,6 +17,10 @@ permissions:
   security-events: write
 jobs:
   azcheck:
+    # Fork pull requests receive no secrets and a read-only GITHUB_TOKEN.
+    # github.event.pull_request.head.repo.fork == false keeps same-repo PRs;
+    # the event_name clause keeps push runs, where pull_request is absent.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,16 +28,16 @@ jobs:
         id: azcheck
         with:
           rapidapi-key: ${{ secrets.RAPIDAPI_KEY }}
-      - uses: github/codeql-action/upload-sarif@v3
-        if: always()
+      - uses: github/codeql-action/upload-sarif@v4
+        if: always() && steps.azcheck.outputs.sarif-file != ''
         with:
           sarif_file: ${{ steps.azcheck.outputs.sarif-file }}
           category: azcheck
 ```
 
-`if: always()` uploads the SARIF report when the compliance gate fails, so the alerts still appear under code scanning. The action step itself exits non-zero when `fail-on` or `min-score` trips.
+The upload step runs when the compliance gate fails, as long as the action wrote a SARIF file and set `sarif-file`. The action step itself exits non-zero when `fail-on` or `min-score` trips. An empty workspace still writes a SARIF file with no results.
 
-Create a repository secret named `RAPIDAPI_KEY`. Code scanning on a private repository needs GitHub Code Security. A public repository can upload SARIF without that license.
+Create a repository secret named `RAPIDAPI_KEY`. Code scanning on a private repository needs GitHub Code Security. A public repository can upload SARIF without that license. Pull requests from forks cannot read that secret, so the job above does not run for them.
 
 ## RapidAPI key
 
@@ -41,7 +45,7 @@ Create a repository secret named `RAPIDAPI_KEY`. Code scanning on a private repo
 2. Subscribe to the **BASIC** plan (100 checks per month). BASIC includes SARIF. HTML and Markdown reports are paid plans and are not requested by this action.
 3. Copy the `X-RapidAPI-Key` value into the `RAPIDAPI_KEY` secret.
 
-Each scanned template uses **one** check (`format=sarif`). A 100-check BASIC month covers 100 templates. `429` means the plan quota or the per-minute limit; the action retries and honors `Retry-After`.
+Each scanned template uses **one** check (`format=sarif`). A 100-check BASIC month covers 100 templates. A per-minute `429` is retried. A monthly-quota `429` (the body says the monthly quota was exceeded, or `X-RateLimit-Requests-Remaining` is `0`) stops immediately and tells you to upgrade the plan.
 
 ## What it sends
 
@@ -51,7 +55,11 @@ Headers: `X-RapidAPI-Key`, `X-RapidAPI-Host`, `Content-Type: application/json`.
 
 The body is the ARM template or compiled Bicep JSON. When a parameters file is paired, the body is `{ "template", "parameters" }` and `parameters` is the ARM parameters-file object (`$schema`, `contentVersion`, and `parameters` values). The API reads that shape. `artifactUri` is a query parameter (for example `infra/main.bicep`). The action also rewrites `artifactLocation.uri` in the returned SARIF to that same relative path.
 
-Files larger than 2 MB (2,097,152 bytes) are skipped with a warning. `429` and `503` are retried up to 5 times. The wait is the `Retry-After` value (delta seconds or an HTTP date), capped at 60 seconds. Other errors are not retried. `401`, `402`, `403`, and `415` stop the job immediately.
+Files larger than 2 MB (2,097,152 bytes) are skipped with a warning. HTTP `429` (except a monthly quota limit), `502`, `503`, and `504`, and network errors, are retried up to 5 times. The wait is the `Retry-After` value when the response has one (delta seconds or an HTTP date), capped at 60 seconds; otherwise the wait doubles from 1 second. Other errors are not retried. `401`, `402`, `403`, `415`, and a monthly-quota `429` stop the job immediately.
+
+The API does not map findings onto source lines. Every alert is attached at line 1 of the template. GitHub code scanning dedupes alerts by rule and location, so several findings in one file share that line.
+
+Discovery reads `.bicep`, `.json`, and `.bicepparam` files (plus an exact path you name). A compiled JSON file whose `metadata._generator.name` is `bicep` is skipped when a same-stem `.bicep` file sits beside it, so the template is not checked twice. Pass that JSON path explicitly if you want it scanned on its own. When no template is found, the action writes `::warning::No templates were found.` and still exits 0.
 
 The key is masked with `::add-mask::` and is not written to the log, the SARIF file, or the job summary.
 
@@ -60,9 +68,9 @@ The key is masked with `::add-mask::` and is not written to the log, the SARIF f
 | Input | Required | Default | Description |
 | --- | --- | --- | --- |
 | `rapidapi-key` | yes | | RapidAPI key. Pass `${{ secrets.RAPIDAPI_KEY }}`. |
-| `path` | no | `**/*.bicep,**/azuredeploy.json` | Comma- or newline-separated globs. Matching `.bicep` files are compiled. JSON is checked when `$schema` contains `deploymentTemplate` or the file is named `azuredeploy.json`. With the default globs, every other JSON file in the workspace whose `$schema` contains `deploymentTemplate` is included too. An exact path may be a resource array. `*.parameters.json` and `*.bicepparam` are never treated as templates. `node_modules` and `.git` are skipped. |
+| `path` | no | `**/*.bicep,**/azuredeploy.json` | Comma- or newline-separated globs. Matching `.bicep` files are compiled. JSON is checked when `$schema` contains `deploymentTemplate` or the file is named `azuredeploy.json`. With the default globs, every other JSON file in the workspace whose `$schema` contains `deploymentTemplate` is included too. Bicep-generated JSON beside a same-stem `.bicep` file is skipped. An exact path may be a resource array. `*.parameters.json` and `*.bicepparam` are never treated as templates. `node_modules` and `.git` are skipped. Only `.bicep`, `.json`, `.bicepparam`, and exact paths are opened. |
 | `parameters-file` | no | empty | Empty pairs each template with a sibling `*.bicepparam` (preferred for Bicep) or `*.parameters.json`. One path applies that file to every template. Lines of `template=parameters` map specific files; unmapped templates still use a sibling. A glob pairs parameter files that share the template's directory and basename. |
-| `fail-on` | no | `high` | `none`, `low`, `medium`, `high`, or `critical`. The step fails when any finding is at or above that severity. `info` does not fail the step. |
+| `fail-on` | no | `high` | `none`, `low`, `medium`, `high`, or `critical`. The step fails when any finding is at or above that severity. See the severity limit below. |
 | `min-score` | no | empty | Integer 0–100. The step fails when any scanned template has a security `complianceScore` below it. Empty disables the score gate. |
 | `sarif-file` | no | `azcheck.sarif` | Repository-relative output path of the merged SARIF file. |
 | `api-host` | no | `azcheck.p.rapidapi.com` | Host sent as `X-RapidAPI-Host`. The request URL is `https://<api-host>/v1/check`. |
@@ -87,7 +95,24 @@ parameters-file: |
 | `findings` | Total findings across templates that were scanned. |
 | `min-compliance-score` | Lowest security `complianceScore` (0–100). Empty when nothing was scanned. |
 
-`complianceScore` counts security rules. `governanceScore` counts naming, tags, and diagnostics. Both are read from the SARIF run properties (`runs[0].properties`), along with `severityCounts` (the same critical/high/medium/low/info shape as the JSON summary). When `governanceScore` is absent the table shows `n/a`. When `severityCounts` is absent, each result counts toward `properties.severity` if that field is set, otherwise the SARIF level is mapped: `error` to high, `warning` to medium, `note` to low, and `none` to info. The job summary is a markdown table of file, compliance score, governance score, and those severity counts.
+`complianceScore` counts security rules. `governanceScore` counts naming, tags, and diagnostics. Both are numbers on the SARIF run properties (`runs[0].properties`). When `governanceScore` is absent the table shows `n/a`. The score is not taken from inside `severityCounts`.
+
+[azcheck-api PR 7](https://github.com/KunLee/azcheck-api/pull/7) (not deployed yet) adds `runs[0].properties.severityCounts`, which is the full JSON `summary` object. Counts come from `severityCounts.bySeverity` (`critical`, `high`, `medium`, `low`, `info`). Each result also has `properties.severity` in Title case (`Critical`, `High`, `Medium`, `Low`, `Info`); the action compares that value case-insensitively.
+
+Severity counts, in order:
+
+1. `runs[0].properties.severityCounts.bySeverity`. These counts are exact, and `fail-on` uses them. A flat `severityCounts` or `runs[0].properties.bySeverity` that already holds the five count keys is still accepted.
+2. Otherwise each result's `properties.severity`. Title case and any other capitalization count the same. A result that carries this field is counted exactly.
+3. Otherwise the SARIF level is mapped **conservatively**, because the API collapses Critical and High to `error`, and Low and Info to `note`:
+
+| SARIF level | Counted as | Why |
+| --- | --- | --- |
+| `error` | critical | The finding may be critical. `fail-on: critical` also fails on High findings. |
+| `warning` | medium | Medium is the only severity the API emits as `warning`. |
+| `note` | low | The finding may be low. `fail-on: low` also fails on Info findings, including unevaluable-expression notices that the API keeps out of the score. |
+| `none` | info | Info does not fail the step. |
+
+`fail-on: high`, `fail-on: medium`, and `fail-on: none` still match those collapsed levels: an `error` is at least high, and a `warning` is medium. `info` does not fail the step when the count is actually in the info bucket. The job summary is a markdown table of file, compliance score, governance score, and those severity counts.
 
 ## Privacy
 
@@ -95,13 +120,19 @@ Templates are processed in memory and are not stored by azcheck. The API reads t
 
 ## How the action is built
 
-This is a JavaScript action (`runs.using: node20`) with no npm dependencies. The source in `src/` is what runs; `@vercel/ncc` is not used because there is nothing to bundle. GitHub-hosted runners already provide Node 20. Bicep compilation shells out to `bicep` or `az bicep`, and the action downloads Bicep CLI `0.49.2` only when neither is on `PATH`.
+This is a JavaScript action (`runs.using: node24`) with no npm dependencies. The source in `src/` is what runs; `@vercel/ncc` is not used because there is nothing to bundle. GitHub-hosted runners provide Node 24 for JavaScript actions.
+
+CI runs on `ubuntu-latest` only. Windows and macOS are not part of that workflow. On Windows, `az` is `az.cmd`, so the action looks for `az.cmd` before it downloads `bicep.exe`.
+
+Bicep compilation shells out to `bicep` or `az bicep`. The action downloads Bicep CLI `0.49.2` only when neither is on `PATH`, and checks the file against a SHA256 pin for that asset (`bicep-linux-x64`, `bicep-linux-arm64`, `bicep-linux-musl-x64`, `bicep-osx-arm64`, `bicep-osx-x64`, `bicep-win-x64.exe`, `bicep-win-arm64.exe`).
 
 `AZCHECK_API_BASE` (an `http://` or `https://` origin) overrides the request origin. CI sets it to a local stub so tests never call RapidAPI. It is not an action input.
 
 ## Development
 
-Sample templates live in `test/fixtures`. CI (`.github/workflows/ci.yml`) lints the action, runs the unit tests, shellchecks `scripts/ci-install-bicep.sh`, and runs `node test/mocked-api.js` against a local HTTP stub that returns fixture JSON and SARIF. No RapidAPI key is required.
+Sample templates live in `test/fixtures`. CI (`.github/workflows/ci.yml`) lints the action on Node 24, runs the unit tests, shellchecks `scripts/ci-install-bicep.sh`, and runs `node test/mocked-api.js` against a local HTTP stub that returns SARIF. A second job runs the real action with `uses: ./` against that stub on `test/fixtures/infra/main.bicep` and checks that the step passes. No RapidAPI key is required.
+
+The RapidAPI listing at https://rapidapi.com/KK-FrF6vHHgD/api/azcheck was checked on 6 December 2026: the page title is `azcheck` and the description is AzCheck scanning Azure ARM JSON and compiled Bicep. A Marketplace search for `azcheck` on the same day returned no actions, so the name `azcheck - Azure ARM & Bicep compliance` was free then. Publishing still confirms the name on the release page.
 
 ```bash
 npm run lint

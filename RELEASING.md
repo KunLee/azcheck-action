@@ -19,7 +19,7 @@ Docs: https://docs.github.com/en/actions/how-tos/create-and-publish-actions/publ
 1. Merge the action pull request to `main`. Review the diff first.
 2. Make the repository public: **Settings → General → Danger zone → Change repository visibility → Public**. Marketplace listings only come from public repositories. Leave it private if you are not ready for that.
 3. Accept the GitHub Marketplace Developer Agreement. The publish checkbox on a release stays disabled until the repository owner accepts it.
-4. Confirm the root `action.yml` name is exactly `azcheck - Azure ARM & Bicep compliance`, with `branding.icon: shield` and `branding.color: blue`.
+4. Confirm the root `action.yml` name is exactly `azcheck - Azure ARM & Bicep compliance`, with `branding.icon: shield` and `branding.color: blue`. A Marketplace search for `azcheck` on 6 December 2026 returned no actions. The release page is still the check that matters: if the name is taken, it says so before the listing is created. The RapidAPI URL in the README (`https://rapidapi.com/KK-FrF6vHHgD/api/azcheck`) returned HTTP 200 on that date, with the title `azcheck` and a description of scanning Azure ARM JSON and compiled Bicep.
 5. Turn on two-factor authentication. Publishing a release requires it.
 
 Code scanning on a **private** repository also needs GitHub Code Security. A public repository can show uploaded SARIF alerts without that license. The sample workflow's upload step needs `security-events: write`.

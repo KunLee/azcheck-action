@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('crypto');
 const fs = require('fs/promises');
 const fsSync = require('fs');
 const os = require('os');
@@ -7,6 +8,16 @@ const path = require('path');
 const { spawn } = require('child_process');
 
 const BICEP_VERSION = '0.49.2';
+// SHA256 of the official v0.49.2 release assets from Azure/bicep.
+const BICEP_SHA256 = {
+  'bicep-linux-x64': '0ab9de90c2493f206f8281bae74f9ee2d5ed3605548dab1adf41fef185e1f7c5',
+  'bicep-linux-arm64': '48d8f152bd78c8848a41a07ac2d12b573306d9329fc961a85354a98a95cc275e',
+  'bicep-linux-musl-x64': '83f603c5760375ccd33a6a039db8b7947650171b937977f72e815a382e552c59',
+  'bicep-osx-arm64': '8ae74a6cf9cbba0cb220c40cf0e955f98d59df950afab07c21b7bcb78c9c5d68',
+  'bicep-osx-x64': '1403cd4b17178c40ee87a40222ce318a31a2b95db7bbcd964c03780cad89dc5e',
+  'bicep-win-arm64.exe': '0576e45158736546ef16bf0f5f6403cb3ec88cc560b23f802bb9d48e0edf65ea',
+  'bicep-win-x64.exe': 'acfff0453c9bcf442aa97103acbcd845ef366634e6ea2a2ba5734514409ce9c3',
+};
 const DEFAULT_PATH = '**/*.bicep,**/azuredeploy.json';
 const DEFAULT_HOST = 'azcheck.p.rapidapi.com';
 const DEFAULT_SARIF = 'azcheck.sarif';
@@ -16,10 +27,11 @@ const FAIL_LEVELS = ['none', 'low', 'medium', 'high', 'critical'];
 const SEVERITY_RANK = { low: 1, medium: 2, high: 3, critical: 4 };
 
 class CheckError extends Error {
-  constructor(message, status) {
+  constructor(message, status, options = {}) {
     super(message);
     this.name = 'CheckError';
     this.status = status;
+    this.quota = Boolean(options.quota);
   }
 }
 
@@ -51,8 +63,14 @@ function createLogger(secret) {
   };
 }
 
+function inputEnvName(name) {
+  // Match @actions/core: uppercase the input name and replace spaces only.
+  // GitHub keeps hyphens, so rapidapi-key arrives as INPUT_RAPIDAPI-KEY.
+  return `INPUT_${name.replace(/ /g, '_').toUpperCase()}`;
+}
+
 function input(env, name) {
-  const key = `INPUT_${name.toUpperCase().replace(/-/g, '_')}`;
+  const key = inputEnvName(name);
   if (env[key] === undefined || env[key] === null) return '';
   return String(env[key]);
 }
@@ -173,7 +191,12 @@ async function readHead(full, bytes = 65536) {
   }
 }
 
-async function listFiles(root) {
+function isCandidateFile(name, rel, patterns) {
+  if (/\.(?:bicepparam|bicep|json)$/i.test(name)) return true;
+  return patterns.some((pattern) => !hasWildcard(pattern) && normalizeRel(pattern) === rel);
+}
+
+async function listFiles(root, patterns) {
   const found = [];
   async function walk(dir) {
     let entries;
@@ -187,11 +210,46 @@ async function listFiles(root) {
       const full = path.join(dir, entry.name);
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) await walk(full);
-      else if (entry.isFile()) found.push(full);
+      else if (entry.isFile()) {
+        const rel = toRel(root, full);
+        if (rel && isCandidateFile(entry.name, rel, patterns)) found.push(full);
+      }
     }
   }
   await walk(root);
   return found;
+}
+
+function siblingBicep(rel) {
+  const dir = path.posix.dirname(rel);
+  const prefix = dir === '.' ? '' : `${dir}/`;
+  return `${prefix}${stemOf(rel)}.bicep`;
+}
+
+function isBicepGenerated(text) {
+  return /"_generator"\s*:\s*\{[^}]*"name"\s*:\s*"bicep"/i.test(String(text));
+}
+
+async function generatedBesideBicep(workspace, rel, full, head, size) {
+  const sibling = siblingBicep(rel);
+  if (!(await fileExists(path.resolve(workspace, sibling)))) return null;
+  if (isBicepGenerated(head)) return sibling;
+  if (size > MAX_BODY_BYTES) return null;
+  let text;
+  try {
+    text = await fs.readFile(full, 'utf8');
+  } catch {
+    return null;
+  }
+  if (isBicepGenerated(text)) return sibling;
+  try {
+    const doc = JSON.parse(stripBom(text));
+    const name = doc && doc.metadata && doc.metadata._generator && doc.metadata._generator.name;
+    if (String(name || '').toLowerCase() === 'bicep') return sibling;
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 async function discoverTemplates(workspace, pathInput) {
@@ -202,7 +260,7 @@ async function discoverTemplates(workspace, pathInput) {
   const templates = [];
   const parameterFiles = [];
   const notices = [];
-  for (const full of await listFiles(workspace)) {
+  for (const full of await listFiles(workspace, patterns)) {
     const rel = toRel(workspace, full);
     if (!rel) continue;
     const [stat, head] = await Promise.all([fs.stat(full), readHead(full)]);
@@ -211,9 +269,9 @@ async function discoverTemplates(workspace, pathInput) {
       parameterFiles.push(rel);
       continue;
     }
-    if (kind === 'other') continue;
     const matched = patterns.some((pattern) => matchGlob(rel, pattern));
     const exact = patterns.find((pattern) => matchGlob(rel, pattern) && !hasWildcard(pattern));
+    if (kind === 'other' && !exact) continue;
     let include = false;
     if (kind === 'bicep' && matched) include = true;
     else if (kind === 'arm' && (matched || schemaScan)) include = true;
@@ -223,6 +281,13 @@ async function discoverTemplates(workspace, pathInput) {
       if (!include) notices.push(`${rel} is not an ARM template, compiled Bicep JSON, or resource array.`);
     }
     if (!include) continue;
+    if (!exact && kind === 'arm') {
+      const sibling = await generatedBesideBicep(workspace, rel, full, head, stat.size);
+      if (sibling) {
+        notices.push(`${rel} is Bicep-generated JSON beside ${sibling}, so only the .bicep file is scanned.`);
+        continue;
+      }
+    }
     const skip = stat.size > MAX_BODY_BYTES
       ? `file is ${stat.size} bytes, over the 2 MB limit`
       : null;
@@ -378,6 +443,17 @@ function sleep(ms) {
   });
 }
 
+const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
+
+function isMonthlyQuota(status, text, headers) {
+  if (status !== 429) return false;
+  const remaining = headers && typeof headers.get === 'function'
+    ? headers.get('x-ratelimit-requests-remaining')
+    : null;
+  if (remaining !== null && remaining !== undefined && String(remaining).trim() === '0') return true;
+  return /monthly quota|quota exceeded|exceeded the [^\n]{0,80}quota/i.test(String(text || ''));
+}
+
 async function postCheck({
   origin,
   host,
@@ -394,7 +470,8 @@ async function postCheck({
   }
   const url = checkUrl(origin, format, artifactUri);
   let backoff = 1000;
-  let lastError = `HTTP 429: azcheck did not accept the template.`;
+  let lastStatus = 429;
+  let lastError = 'HTTP 429: azcheck did not accept the template.';
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     let response;
     try {
@@ -411,10 +488,23 @@ async function postCheck({
         signal: AbortSignal.timeout(120000),
       });
     } catch (err) {
-      throw new CheckError(`azcheck request failed: ${err.name || 'Error'} ${err.message || ''}`.trim(), 0);
+      lastStatus = 0;
+      lastError = `azcheck request failed: ${err.name || 'Error'} ${err.message || ''}`.trim();
+      if (attempt === maxAttempts) break;
+      await sleepImpl(Math.min(backoff, 60000));
+      backoff = Math.min(backoff * 2, 60000);
+      continue;
     }
     const text = await response.text();
-    if (response.status === 429 || response.status === 503) {
+    if (isMonthlyQuota(response.status, text, response.headers)) {
+      throw new CheckError(
+        `monthly quota exceeded, upgrade the plan. ${problemMessage(response.status, text)}`,
+        429,
+        { quota: true },
+      );
+    }
+    if (RETRYABLE_STATUS.has(response.status)) {
+      lastStatus = response.status;
       lastError = problemMessage(response.status, text);
       if (attempt === maxAttempts) break;
       const parsed = parseRetryAfter(response.headers.get('retry-after'));
@@ -432,7 +522,7 @@ async function postCheck({
       throw new CheckError(`azcheck returned HTTP ${response.status} but the body was not JSON.`, response.status);
     }
   }
-  throw new CheckError(`${lastError} Gave up after ${maxAttempts} attempts.`, 429);
+  throw new CheckError(`${lastError} Gave up after ${maxAttempts} attempts.`, lastStatus);
 }
 
 function rewriteSarifUris(sarif, uri) {
@@ -504,8 +594,11 @@ function severityCount(bySeverity, name) {
   return key ? Number(bySeverity[key]) || 0 : 0;
 }
 
+// SARIF level collapses Critical with High (error) and Low with Info (note).
+// When a result has no properties.severity, fail closed: an error may be
+// critical, and a note may be low.
 const LEVEL_TO_SEVERITY = {
-  error: 'high',
+  error: 'critical',
   warning: 'medium',
   note: 'low',
   none: 'info',
@@ -533,27 +626,54 @@ function countsFromResults(sarif) {
   return counts;
 }
 
+function hasSeverityKeys(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  return ['critical', 'high', 'medium', 'low', 'info'].some((name) => {
+    const key = Object.keys(value).find((candidate) => candidate.toLowerCase() === name);
+    return key !== undefined && typeof value[key] === 'number';
+  });
+}
+
+function copyCounts(bag) {
+  return {
+    critical: severityCount(bag, 'critical'),
+    high: severityCount(bag, 'high'),
+    medium: severityCount(bag, 'medium'),
+    low: severityCount(bag, 'low'),
+    info: severityCount(bag, 'info'),
+  };
+}
+
+function countsFromRunProperties(properties) {
+  // azcheck-api PR 7 puts the JSON summary on severityCounts. Counts are
+  // severityCounts.bySeverity. A flat five-key object is accepted until
+  // every host sends the summary shape.
+  const summary = properties.severityCounts;
+  if (summary && typeof summary === 'object' && !Array.isArray(summary)) {
+    if (hasSeverityKeys(summary.bySeverity)) return copyCounts(summary.bySeverity);
+    if (hasSeverityKeys(summary)) return copyCounts(summary);
+  }
+  if (hasSeverityKeys(properties.bySeverity)) return copyCounts(properties.bySeverity);
+  return null;
+}
+
+function numericScore(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
 function readSarifScores(sarif) {
   const properties = (((sarif || {}).runs || [])[0] || {}).properties || {};
-  if (!Number.isFinite(Number(properties.complianceScore))) {
+  const complianceScore = numericScore(properties.complianceScore);
+  if (complianceScore === null) {
     throw new Error('SARIF run properties did not include complianceScore.');
   }
-  const hasCounts = properties.severityCounts && typeof properties.severityCounts === 'object'
-    && !Array.isArray(properties.severityCounts);
-  const bySeverity = hasCounts
-    ? {
-      critical: severityCount(properties.severityCounts, 'critical'),
-      high: severityCount(properties.severityCounts, 'high'),
-      medium: severityCount(properties.severityCounts, 'medium'),
-      low: severityCount(properties.severityCounts, 'low'),
-      info: severityCount(properties.severityCounts, 'info'),
-    }
-    : countsFromResults(sarif);
-  const governanceScore = Number.isFinite(Number(properties.governanceScore))
-    ? Number(properties.governanceScore)
-    : null;
+  const fromProperties = countsFromRunProperties(properties);
+  const bySeverity = fromProperties || countsFromResults(sarif);
+  const governanceScore = numericScore(properties.governanceScore);
   return {
-    complianceScore: Number(properties.complianceScore),
+    complianceScore,
     governanceScore,
     bySeverity,
     findings: ['critical', 'high', 'medium', 'low', 'info'].reduce((total, name) => total + bySeverity[name], 0),
@@ -725,12 +845,14 @@ async function ensureBicep(env, deps = {}) {
   const spawnImpl = deps.spawn || runProcess;
   const fetchImpl = deps.fetch || globalThis.fetch;
   const probe = deps.probe || (async (command, args) => (await spawnImpl(command, args)).code === 0);
+  const platform = deps.platform || process.platform;
+  const azCommand = platform === 'win32' ? 'az.cmd' : 'az';
   if (await probe('bicep', ['--version'])) return { command: 'bicep', kind: 'bicep', spawn: spawnImpl };
-  if (await probe('az', ['bicep', 'version'])) return { command: 'az', kind: 'az', spawn: spawnImpl };
-  if (await probe('az', ['version'])) {
-    const installed = await spawnImpl('az', ['bicep', 'install']);
-    if (installed.code === 0 && await probe('az', ['bicep', 'version'])) {
-      return { command: 'az', kind: 'az', spawn: spawnImpl };
+  if (await probe(azCommand, ['bicep', 'version'])) return { command: azCommand, kind: 'az', spawn: spawnImpl };
+  if (await probe(azCommand, ['version'])) {
+    const installed = await spawnImpl(azCommand, ['bicep', 'install']);
+    if (installed.code === 0 && await probe(azCommand, ['bicep', 'version'])) {
+      return { command: azCommand, kind: 'az', spawn: spawnImpl };
     }
   }
   const command = await downloadBicep(env, fetchImpl, deps, spawnImpl);
@@ -757,6 +879,13 @@ async function downloadBicep(env, fetchImpl, deps, spawnImpl) {
   const response = await fetchImpl(url);
   if (!response.ok) throw new Error(`Could not download Bicep CLI ${BICEP_VERSION} (${response.status}).`);
   const bytes = Buffer.from(await response.arrayBuffer());
+  const digest = crypto.createHash('sha256').update(bytes).digest('hex');
+  const pins = deps.sha256 || BICEP_SHA256;
+  const expected = pins[asset];
+  if (!expected) throw new Error(`No SHA256 pin for Bicep asset ${asset}.`);
+  if (digest !== expected) {
+    throw new Error(`Bicep CLI ${asset} SHA256 ${digest} does not match the pinned ${expected}.`);
+  }
   const partial = `${bin}.partial`;
   await fs.writeFile(partial, bytes);
   if (platform !== 'win32') await fs.chmod(partial, 0o755);
@@ -823,6 +952,7 @@ async function scan(env, deps, key, log) {
   const parameterSpec = parseParametersSpec(input(env, 'parameters-file'));
   const discovered = await discoverTemplates(workspace, pathInput);
   for (const notice of discovered.notices) log.warn(notice);
+  if (discovered.templates.length === 0) log.warn('No templates were found.');
   const pairs = await resolveParameterPaths({
     workspace,
     templates: discovered.templates,
@@ -899,7 +1029,7 @@ async function scan(env, deps, key, log) {
       const message = err.message || String(err);
       errors.push({ rel: pair.template.rel, message });
       log.error(`${pair.template.rel}: ${message}`);
-      if (err.status === 401 || err.status === 402 || err.status === 403 || err.status === 415) stop = true;
+      if (err.quota || err.status === 401 || err.status === 402 || err.status === 403 || err.status === 415) stop = true;
     }
   }
 
@@ -940,6 +1070,7 @@ async function setOutput(env, name, value) {
 
 module.exports = {
   BICEP_VERSION,
+  BICEP_SHA256,
   DEFAULT_PATH,
   DEFAULT_HOST,
   MAX_BODY_BYTES,
@@ -963,6 +1094,8 @@ module.exports = {
   compileArgs,
   extractJson,
   ensureBicep,
+  input,
+  inputEnvName,
   run,
   renderSummary,
   severityCount,

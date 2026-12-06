@@ -34,13 +34,20 @@ function sarifFor(artifactUri) {
         properties: {
           complianceScore: 80,
           governanceScore: 70,
-          severityCounts: { critical: 0, high: 1, medium: 0, low: 0, info: 0 },
           reportId: 'bicep',
           privacy: 'Templates are not stored.',
+          severityCounts: {
+            complianceScore: 80,
+            status: 'fail',
+            governanceScore: 70,
+            findingCount: 1,
+            bySeverity: { critical: 0, high: 1, medium: 0, low: 0, info: 0 },
+          },
         },
         results: [{
           ruleId: 'AZR-ST-005',
           level: 'error',
+          properties: { severity: 'High' },
           message: { text: 'Storage allows public network access.' },
           locations: [{
             physicalLocation: {
@@ -58,7 +65,19 @@ function sarifFor(artifactUri) {
       version: '2.1.0',
       runs: [{
         tool: { driver },
-        properties: { complianceScore: 100, reportId: 'app', privacy: 'Templates are not stored.' },
+        properties: {
+          complianceScore: 100,
+          governanceScore: 60,
+          reportId: 'app',
+          privacy: 'Templates are not stored.',
+          severityCounts: {
+            complianceScore: 100,
+            status: 'fail',
+            governanceScore: 60,
+            findingCount: 1,
+            bySeverity: { critical: 1, high: 0, medium: 0, low: 0, info: 0 },
+          },
+        },
         results: [{
           ruleId: 'AZR-KV-004',
           level: 'error',
@@ -78,13 +97,25 @@ function sarifFor(artifactUri) {
     version: '2.1.0',
     runs: [{
       tool: { driver },
-      properties: { complianceScore: 100, reportId: 'arm', privacy: 'Templates are not stored.' },
+      properties: {
+        complianceScore: 100,
+        governanceScore: 100,
+        reportId: 'arm',
+        privacy: 'Templates are not stored.',
+        severityCounts: {
+          complianceScore: 100,
+          status: 'pass',
+          governanceScore: 100,
+          findingCount: 0,
+          bySeverity: { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+        },
+      },
       results: [],
     }],
   };
 }
 
-function startStub() {
+function startStub(port) {
   const requests = [];
   let hits = 0;
   const server = http.createServer((req, res) => {
@@ -103,6 +134,11 @@ function startStub() {
         body: Buffer.concat(chunks).toString('utf8'),
       };
       requests.push(record);
+      if (req.method === 'GET' && url.pathname === '/health') {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end('ok');
+        return;
+      }
       hits += 1;
       if (hits === 1) {
         res.writeHead(429, { 'Content-Type': 'application/problem+json', 'Retry-After': '0' });
@@ -125,7 +161,7 @@ function startStub() {
     });
   });
   return new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', () => {
+    server.listen(port || 0, '127.0.0.1', () => {
       resolve({ server, requests, port: server.address().port });
     });
   });
@@ -176,13 +212,13 @@ async function main() {
   const extraPath = bicepPath();
   const env = {
     ...process.env,
-    INPUT_RAPIDAPI_KEY: SECRET,
+    'INPUT_RAPIDAPI-KEY': SECRET,
     INPUT_PATH: '**/*.bicep,**/azuredeploy.json',
-    INPUT_PARAMETERS_FILE: '',
-    INPUT_FAIL_ON: 'high',
-    INPUT_MIN_SCORE: '',
-    INPUT_SARIF_FILE: 'azcheck.sarif',
-    INPUT_API_HOST: 'azcheck.p.rapidapi.com',
+    'INPUT_PARAMETERS-FILE': '',
+    'INPUT_FAIL-ON': 'high',
+    'INPUT_MIN-SCORE': '',
+    'INPUT_SARIF-FILE': 'azcheck.sarif',
+    'INPUT_API-HOST': 'azcheck.p.rapidapi.com',
     AZCHECK_API_BASE: `http://127.0.0.1:${stub.port}`,
     GITHUB_WORKSPACE: workspace,
     GITHUB_OUTPUT: output,
@@ -216,7 +252,7 @@ async function main() {
     assert(summaryText.includes('infra/main.bicep'), 'summary is missing the Bicep file');
     assert(summaryText.includes('| 80 |'), 'summary is missing the compliance score');
     assert(summaryText.includes('| 70 |'), 'summary is missing the governance score');
-    assert(summaryText.includes('n/a'), 'summary should show n/a when governanceScore is absent');
+    assert(summaryText.includes('| 60 |'), 'summary is missing the Key Vault governance score');
     assert(!summaryText.includes(SECRET), 'summary contains the API key');
     const outputText = fs.readFileSync(output, 'utf8');
     assert(outputText.includes('findings=2'), outputText);
@@ -248,11 +284,11 @@ async function main() {
 
     fs.writeFileSync(output, '');
     fs.writeFileSync(summary, '');
-    const scoreGate = await runAction({ ...env, INPUT_FAIL_ON: 'none', INPUT_MIN_SCORE: '90' });
+    const scoreGate = await runAction({ ...env, 'INPUT_FAIL-ON': 'none', 'INPUT_MIN-SCORE': '90' });
     assert(scoreGate.code === 1, `expected min-score to fail, got ${scoreGate.code}\n${scoreGate.stdout}`);
 
     fs.writeFileSync(output, '');
-    const passing = await runAction({ ...env, INPUT_FAIL_ON: 'none', INPUT_MIN_SCORE: '' });
+    const passing = await runAction({ ...env, 'INPUT_FAIL-ON': 'none', 'INPUT_MIN-SCORE': '' });
     assert(passing.code === 0, `expected fail-on none to pass, got ${passing.code}\n${passing.stdout}\n${passing.stderr}`);
     console.log('self-test passed');
   } finally {
@@ -260,7 +296,18 @@ async function main() {
   }
 }
 
-main().catch((err) => {
+async function serve(port) {
+  const stub = await startStub(port);
+  console.log(`mocked azcheck listening on ${stub.port}`);
+  await new Promise(() => {});
+}
+
+const serveFlag = process.argv.indexOf('--serve');
+const entry = serveFlag === -1
+  ? main()
+  : serve(Number(process.argv[serveFlag + 1]) || 8765);
+
+entry.catch((err) => {
   console.error(err.stack || err.message);
   process.exitCode = 1;
 });

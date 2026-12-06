@@ -10,7 +10,10 @@ const root = path.join(__dirname, '..');
 const SECRET = 'test-rapidapi-key-should-not-leak';
 
 function copyFixtures(destination) {
-  fs.cpSync(path.join(root, 'test', 'fixtures'), destination, { recursive: true });
+  fs.cpSync(path.join(root, 'test', 'fixtures'), destination, {
+    recursive: true,
+    filter: (source) => !source.includes(`${path.sep}encoding`),
+  });
   const header = '{"$schema":"https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#","contentVersion":"1.0.0.0","resources":[],"pad":"';
   fs.writeFileSync(path.join(destination, 'big.json'), `${header}${'a'.repeat(2 * 1024 * 1024)}"}`);
   fs.mkdirSync(path.join(destination, 'node_modules', 'pkg'), { recursive: true });

@@ -53,7 +53,7 @@ Each scanned template uses **one** check (`format=sarif`). A 100-check BASIC mon
 
 Headers: `X-RapidAPI-Key`, `X-RapidAPI-Host`, `Content-Type: application/json`.
 
-The body is the ARM template or compiled Bicep JSON. When a parameters file is paired, the body is `{ "template", "parameters" }` and `parameters` is the ARM parameters-file object (`$schema`, `contentVersion`, and `parameters` values). The API reads that shape. `artifactUri` is a query parameter (for example `infra/main.bicep`). The action also rewrites `artifactLocation.uri` in the returned SARIF to that same relative path.
+The body is the ARM template or compiled Bicep JSON. When a parameters file is paired, the body is `{ "template", "parameters" }` and `parameters` is the ARM parameters-file object (`$schema`, `contentVersion`, and `parameters` values). The API reads that shape. A template or parameters file may start with a UTF-8, UTF-16 LE, or UTF-16 BE BOM. The action decodes that encoding, strips the BOM, and sends UTF-8. `artifactUri` is a query parameter (for example `infra/main.bicep`). The action also rewrites `artifactLocation.uri` in the returned SARIF to that same relative path.
 
 A template that exceeds a size limit is not scored. That covers a source file over 2 MB (2,097,152 bytes), compiled Bicep or a request body over that same limit, an API HTTP 413, and an API resource cap such as "at most 2000 resources". `oversize` defaults to `fail`, so the step exits non-zero. Set `oversize` to `warn` to skip that file and continue. An invalid template is still an error when `oversize` is `warn`. HTTP `429` (except a monthly quota limit), `502`, `503`, and `504`, and network errors, are retried up to 5 times. The wait is the `Retry-After` value when the response has one (delta seconds or an HTTP date), capped at 60 seconds; otherwise the wait doubles from 1 second. Other errors are not retried. `401`, `402`, `403`, `415`, and a monthly-quota `429` stop the job immediately.
 
@@ -116,6 +116,8 @@ When any result has `properties.outcome`, those per-result values decide the cou
 | `none` | info | Info does not fail the step. |
 
 `fail-on: high`, `fail-on: medium`, and `fail-on: none` still match those collapsed levels: an `error` is at least high, and a `warning` is medium. When `properties.severity` is present, Info and Low stay separate, and `fail-on: critical` fires only for a `Fail` whose severity is critical. The job summary is a markdown table of file, compliance score, governance score, status, the five severity counts, and separate Unknown and Error counts.
+
+Until per-result `properties.severity` is live in production, `fail-on: critical` and `fail-on: low` are approximate. A SARIF `error` is counted as critical, so `fail-on: critical` also fails on High findings, and a SARIF `note` is counted as low, so `fail-on: low` also fails on Info findings. The default `fail-on: high` is exact: an `error` is at least high, and a `warning` is medium.
 
 `runs[0].properties.notices` is kept on the merged SARIF as `{ uri, message }` and listed in the job summary.
 

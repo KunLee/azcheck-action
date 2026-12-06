@@ -15,6 +15,7 @@ const {
   buildRequestBody,
   checkUrl,
   compileArgs,
+  decodeBuffer,
   discoverTemplates,
   ensureBicep,
   extractJson,
@@ -258,6 +259,58 @@ test('API error bodies are redacted in the job summary and the log', async () =>
   assert.match(summary, /rejected \*\*\*/);
   const leaked = lines.filter((line) => line.includes('super-secret') && !line.startsWith('::add-mask::'));
   assert.deepEqual(leaked, []);
+});
+
+test('UTF-16 LE and BE templates are decoded and sent as UTF-8', async () => {
+  const fixtures = path.join(root, 'test', 'fixtures', 'encoding');
+  const le = fs.readFileSync(path.join(fixtures, 'utf16-le.json'));
+  const be = fs.readFileSync(path.join(fixtures, 'utf16-be.json'));
+  assert.deepEqual([...le.subarray(0, 2)], [0xff, 0xfe]);
+  assert.deepEqual([...be.subarray(0, 2)], [0xfe, 0xff]);
+  for (const bytes of [le, be]) {
+    const text = decodeBuffer(bytes);
+    assert.equal(text.includes('\u0000'), false);
+    assert.equal(text.charCodeAt(0), 0x7b);
+    const doc = JSON.parse(text);
+    assert.equal(doc.resources[0].type, 'Microsoft.Storage/storageAccounts');
+  }
+  assert.equal(JSON.parse(decodeBuffer(le)).resources[0].name, 'utf16le');
+  assert.equal(JSON.parse(decodeBuffer(be)).resources[0].name, 'utf16be');
+
+  const found = await discoverTemplates(fixtures, DEFAULT_PATH);
+  assert.deepEqual(found.templates.map((file) => file.rel).sort(), ['utf16-be.json', 'utf16-le.json']);
+
+  const pass = JSON.stringify({
+    version: '2.1.0',
+    runs: [{
+      tool: { driver: { name: 'azcheck-api', rules: [] } },
+      properties: {
+        complianceScore: 100,
+        severityCounts: { status: 'pass', bySeverity: { critical: 0, high: 0, medium: 0, low: 0, info: 0 } },
+      },
+      results: [],
+    }],
+  });
+  const fetchImpl = mockFetch([
+    { status: 200, body: pass },
+    { status: 200, body: pass },
+  ]);
+  const summary = path.join(os.tmpdir(), `azcheck-utf16-${process.pid}.md`);
+  fs.writeFileSync(summary, '');
+  assert.equal(await run({
+    'INPUT_RAPIDAPI-KEY': 'super-secret',
+    'INPUT_FAIL-ON': 'none',
+    GITHUB_WORKSPACE: fixtures,
+    GITHUB_STEP_SUMMARY: summary,
+  }, { fetch: fetchImpl }), 0);
+  assert.equal(fetchImpl.calls.length, 2);
+  const bodies = fetchImpl.calls.map((call) => JSON.parse(call.init.body));
+  assert.deepEqual(bodies.map((body) => body.resources[0].name).sort(), ['utf16be', 'utf16le']);
+  for (const call of fetchImpl.calls) {
+    assert.equal(call.init.body.includes('\u0000'), false);
+    assert.equal(call.init.body.includes('\uFEFF'), false);
+    assert.equal(call.init.body.charCodeAt(0), 0x7b);
+  }
 });
 
 test('oversized ARM files are skipped before the API call', async () => {

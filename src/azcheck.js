@@ -91,6 +91,28 @@ function stripBom(text) {
   return value.charCodeAt(0) === 0xfeff ? value.slice(1) : value;
 }
 
+// The API accepts UTF-8 and UTF-16 input that starts with a BOM. Files are
+// decoded here and sent as UTF-8 with the BOM removed.
+function decodeBuffer(buffer) {
+  const bytes = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return bytes.subarray(3).toString('utf8');
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    const end = bytes.length - ((bytes.length - 2) % 2);
+    return bytes.subarray(2, end).toString('utf16le');
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    const end = bytes.length - ((bytes.length - 2) % 2);
+    return new TextDecoder('utf-16be').decode(bytes.subarray(2, end));
+  }
+  return bytes.toString('utf8');
+}
+
+async function readText(full) {
+  return decodeBuffer(await fs.readFile(full));
+}
+
 function hasWildcard(pattern) {
   return pattern.includes('*') || pattern.includes('?');
 }
@@ -185,7 +207,7 @@ async function readHead(full, bytes = 65536) {
   try {
     const buffer = Buffer.alloc(bytes);
     const { bytesRead } = await handle.read(buffer, 0, bytes, 0);
-    return stripBom(buffer.subarray(0, bytesRead).toString('utf8'));
+    return decodeBuffer(buffer.subarray(0, bytesRead));
   } finally {
     await handle.close();
   }
@@ -237,7 +259,7 @@ async function generatedBesideBicep(workspace, rel, full, head, size) {
   if (size > MAX_BODY_BYTES) return null;
   let text;
   try {
-    text = await fs.readFile(full, 'utf8');
+    text = await readText(full);
   } catch {
     return null;
   }
@@ -277,7 +299,7 @@ async function discoverTemplates(workspace, pathInput) {
     else if (kind === 'arm' && (matched || schemaScan)) include = true;
     else if (exact) {
       if (stat.size > MAX_BODY_BYTES) include = true;
-      else include = looksLikeSubmission(await fs.readFile(full, 'utf8'));
+      else include = looksLikeSubmission(await readText(full));
       if (!include) notices.push(`${rel} is not an ARM template, compiled Bicep JSON, or resource array.`);
     }
     if (!include) continue;
@@ -1158,14 +1180,14 @@ async function scan(env, deps, key, log) {
     try {
       const templateText = pair.template.kind === 'bicep'
         ? await compileWith(tool, pair.template.full, 'template')
-        : await fs.readFile(pair.template.full, 'utf8');
+        : await readText(pair.template.full);
       let parametersText = null;
       if (pair.parameters) {
         if (!parameterCache.has(pair.parameters)) {
           const full = path.resolve(workspace, pair.parameters);
           const compiled = pair.parameters.toLowerCase().endsWith('.bicepparam')
             ? await compileWith(tool, full, 'params')
-            : await fs.readFile(full, 'utf8');
+            : await readText(full);
           parameterCache.set(pair.parameters, compiled);
         }
         parametersText = parameterCache.get(pair.parameters);
@@ -1262,6 +1284,7 @@ module.exports = {
   DEFAULT_HOST,
   MAX_BODY_BYTES,
   CheckError,
+  decodeBuffer,
   bicepAssetName,
   matchGlob,
   parseParametersSpec,

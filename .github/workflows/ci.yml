@@ -1,0 +1,87 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Shellcheck
+        run: shellcheck scripts/ci-install-bicep.sh
+
+      - name: Install Bicep CLI
+        run: scripts/ci-install-bicep.sh
+
+      - name: Lint and unit tests
+        run: npm run lint && npm test
+
+      - name: Self-test against a mocked API
+        run: |
+          export PATH="${HOME}/.azcheck:${PATH}"
+          node test/mocked-api.js
+
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install Bicep CLI
+        run: |
+          scripts/ci-install-bicep.sh
+          echo "${HOME}/.azcheck" >> "${GITHUB_PATH}"
+
+      - name: Start mocked API
+        run: |
+          node test/mocked-api.js --serve 8765 > "${RUNNER_TEMP}/azcheck-mock.log" 2>&1 &
+          for _ in $(seq 1 50); do
+            if curl -sf http://127.0.0.1:8765/health >/dev/null; then
+              exit 0
+            fi
+            sleep 0.2
+          done
+          echo "mocked API did not start"
+          cat "${RUNNER_TEMP}/azcheck-mock.log"
+          exit 1
+
+      - name: Run the action on a sample Bicep file
+        id: azcheck
+        uses: ./
+        env:
+          AZCHECK_API_BASE: http://127.0.0.1:8765
+        with:
+          rapidapi-key: ci-test-key
+          path: test/fixtures/infra/main.bicep
+          parameters-file: test/fixtures/infra/main.bicepparam
+          fail-on: none
+          sarif-file: azcheck.sarif
+
+      - name: Check the action passed
+        run: |
+          test -s azcheck.sarif
+          python3 - <<'PY'
+          import json
+          sarif = json.load(open('azcheck.sarif'))
+          uris = []
+          for result in sarif['runs'][0]['results']:
+              for loc in result.get('locations') or []:
+                  uris.append(loc['physicalLocation']['artifactLocation']['uri'])
+          assert 'test/fixtures/infra/main.bicep' in uris, uris
+          PY
+          test "${{ steps.azcheck.outputs.sarif-file }}" = "azcheck.sarif"
+          test "${{ steps.azcheck.outputs.findings }}" = "3"
+          test "${{ steps.azcheck.outputs.min-compliance-score }}" = "80"

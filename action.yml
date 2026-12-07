@@ -1,0 +1,48 @@
+name: 'azcheck - Azure ARM & Bicep compliance'
+description: 'Scan Azure ARM and Bicep templates with the hosted azcheck API and write SARIF for GitHub code scanning.'
+author: KunLee
+branding:
+  icon: shield
+  color: blue
+inputs:
+  rapidapi-key:
+    description: 'RapidAPI key for azcheck. Pass it from secrets. The action masks the value and does not print it.'
+    required: true
+  path:
+    description: 'Comma- or newline-separated globs. .bicep files that match are compiled and checked. JSON matches are checked only when $schema contains deploymentTemplate or the file is named azuredeploy.json. The default also picks up every other JSON file in the workspace whose $schema contains deploymentTemplate. An exact path may be a resource array.'
+    required: false
+    default: '**/*.bicep,**/azuredeploy.json'
+  parameters-file:
+    description: 'Optional ARM parameters. Empty uses a sibling *.bicepparam or *.parameters.json. One path applies that file to every template. Lines of template=parameters map specific files. A glob pairs parameter files that share the template basename and directory.'
+    required: false
+    default: ''
+  fail-on:
+    description: 'Fail the step when an outcome Fail finding is at or above this severity: none, low, medium, high, or critical. Unknown, Error, and Note do not trip fail-on. Without per-result outcome, SARIF error is treated as critical and note as low.'
+    required: false
+    default: high
+  min-score:
+    description: 'Fail the step when any scanned template has a security complianceScore below this integer (0-100). Empty skips the score gate.'
+    required: false
+    default: ''
+  oversize:
+    description: 'What to do when a template exceeds a size limit (source file, compiled output, API 413, or a resource cap). fail exits non-zero. warn skips that file and continues.'
+    required: false
+    default: fail
+  sarif-file:
+    description: 'Repository-relative path of the merged SARIF 2.1.0 file.'
+    required: false
+    default: azcheck.sarif
+  api-host:
+    description: 'RapidAPI host. Sent as X-RapidAPI-Host. The check URL is https://<api-host>/v1/check.'
+    required: false
+    default: azcheck.p.rapidapi.com
+outputs:
+  sarif-file:
+    description: 'Repository-relative path of the merged SARIF file.'
+  findings:
+    description: 'Total findings across templates that were scanned.'
+  min-compliance-score:
+    description: 'Lowest security complianceScore among scanned templates. Empty when nothing was scanned.'
+runs:
+  using: node24
+  main: src/index.js

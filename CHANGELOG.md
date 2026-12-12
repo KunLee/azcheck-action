@@ -16,4 +16,4 @@
 
 ### Docs
 
-- Note that [azcheck-api PR 7](https://github.com/KunLee/azcheck-api/pull/7) is deployed, so `fail-on: critical` and `fail-on: low` are exact against the hosted API. The conservative SARIF-level fallback remains documented for mocked or pre-#7 payloads.
+- Note that the hosted API returns per-result severity and outcome (since 7 December 2026), so `fail-on: critical` and `fail-on: low` are exact against the hosted API. The conservative SARIF-level fallback remains documented for mocked or pre-#7 payloads.

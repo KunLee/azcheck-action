@@ -13,3 +13,7 @@
 - Retry with `Retry-After` on HTTP 429, 502, 503, and 504, and on network errors. A monthly-quota 429 fails immediately.
 - Bicep CLI 0.49.2 downloads are checked against a SHA256 pin. Bicep-generated JSON beside a same-stem `.bicep` file is not scanned again.
 - CI self-test (`node test/mocked-api.js`) and a `uses: ./` job against the same stub, plus sample ARM and Bicep fixtures. The action runs on Node 24.
+
+### Docs
+
+- Note that [azcheck-api PR 7](https://github.com/KunLee/azcheck-api/pull/7) is deployed, so `fail-on: critical` and `fail-on: low` are exact against the hosted API. The conservative SARIF-level fallback remains documented for mocked or pre-#7 payloads.

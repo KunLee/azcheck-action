@@ -16,7 +16,7 @@ Docs: https://docs.github.com/en/actions/how-tos/create-and-publish-actions/publ
 
 ## Before the first tag
 
-[azcheck-api PR 7](https://github.com/KunLee/azcheck-api/pull/7) was deployed to production on 7 December 2026. The hosted API now returns `governanceScore`, `severityCounts`, and per-result `severity` and `outcome`, so `fail-on: critical` and `fail-on: low` are exact against production. Merge any open docs pull request that removes the pre-#7 caveat before you tag `v1`.
+The hosted API update with per-result severity was deployed to production on 7 December 2026. The hosted API now returns `governanceScore`, `severityCounts`, and per-result `severity` and `outcome`, so `fail-on: critical` and `fail-on: low` are exact against production. Merge any open docs pull request that removes the pre-#7 caveat before you tag `v1`.
 
 1. Merge the action pull request to `main`. Review the diff first.
 2. Make the repository public: **Settings → General → Danger zone → Change repository visibility → Public**. Marketplace listings only come from public repositories. Leave it private if you are not ready for that.

@@ -1,0 +1,2013 @@
+{
+  "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "azcheck-api",
+          "version": "0.2.0",
+          "informationUri": "https://learn.microsoft.com/en-us/azure/security/",
+          "rules": [
+            {
+              "id": "AZR-KV-001",
+              "name": "AZR-KV-001",
+              "shortDescription": {
+                "text": "Key Vault must keep soft delete enabled"
+              },
+              "fullDescription": {
+                "text": "Soft delete is enabled by default on new vaults and protects against accidental secret deletion. A template that sets enableSoftDelete to false turns that protection off."
+              },
+              "helpUri": "https://learn.microsoft.com/en-us/azure/key-vault/general/soft-delete-overview",
+              "help": {
+                "text": "Remove enableSoftDelete or set it to true. Soft delete cannot be disabled on vaults created with current API versions."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "category": "Key Vault",
+                "bundle": false,
+                "includeInScore": true
+              }
+            },
+            {
+              "id": "AZR-KV-002",
+              "name": "AZR-KV-002",
+              "shortDescription": {
+                "text": "Key Vault must have purge protection enabled"
+              },
+              "fullDescription": {
+                "text": "Purge protection stops a soft-deleted vault or object from being purged before the retention period ends. It is not the platform default, so the template has to set it."
+              },
+              "helpUri": "https://learn.microsoft.com/en-us/azure/key-vault/general/soft-delete-overview",
+              "help": {
+                "text": "Set properties.enablePurgeProtection to true. Plan the vault name carefully: purge protection cannot be turned off once enabled."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "category": "Key Vault",
+                "bundle": false,
+                "includeInScore": true
+              }
+            },
+            {
+              "id": "AZR-KV-003",
+              "name": "AZR-KV-003",
+              "shortDescription": {
+                "text": "Key Vault must use Azure RBAC"
+              },
+              "fullDescription": {
+                "text": "Azure RBAC for data plane (enableRbacAuthorization) replaces vault access policies. Creating a vault with apiVersion 2026-02-01 or later defaults the property to true, so an omitted property passes with an Info note. That default applies to create only; an existing access-policy vault is not migrated. Older api versions still default to access policies, so an omitted property fails."
+              },
+              "helpUri": "https://learn.microsoft.com/en-us/azure/key-vault/general/access-control-default",
+              "help": {
+                "text": "Set properties.enableRbacAuthorization to true and grant data-plane roles (for example Key Vault Secrets User) instead of access policies."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "category": "Key Vault",
+                "bundle": false,
+                "includeInScore": true
+              }
+            },
+            {
+              "id": "AZR-KV-004",
+              "name": "AZR-KV-004",
+              "shortDescription": {
+                "text": "Key Vault must disable public network access"
+              },
+              "fullDescription": {
+                "text": "A vault exposed on the public network accepts data-plane calls from any client that can authenticate. The private baseline is publicNetworkAccess Disabled, with access through a private endpoint."
+              },
+              "helpUri": "https://learn.microsoft.com/en-us/azure/key-vault/general/network-security",
+              "help": {
+                "text": "Set properties.publicNetworkAccess to Disabled and add a private endpoint (see AZR-BUNDLE-001). SecuredByPerimeter is also accepted. A firewall-only vault (public network left Enabled) does not pass this rule."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "category": "Key Vault",
+                "bundle": false,
+                "includeInScore": true
+              }
+            },
+            {
+              "id": "AZR-ST-001",
+              "name": "AZR-ST-001",
+              "shortDescription": {
+                "text": "Storage must require secure transfer"
+              },
+              "fullDescription": {
+                "text": "Secure transfer forces HTTPS on the storage account data plane. Since apiVersion 2019-04-01 the platform default is true, so an omitted property passes. An explicit false fails."
+              },
+              "helpUri": "https://learn.microsoft.com/en-us/azure/storage/common/storage-require-secure-transfer",
+              "help": {
+                "text": "Set properties.supportsHttpsTrafficOnly to true."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "category": "Storage",
+                "bundle": false,
+                "includeInScore": true
+              }
+            },
+            {
+              "id": "AZR-ST-002",
+              "name": "AZR-ST-002",
+              "shortDescription": {
+                "text": "Storage minimumTlsVersion must be pinned to TLS1_2"
+              },
+              "fullDescription": {
+                "text": "Azure Storage stopped accepting TLS 1.0 and TLS 1.1 for Blob Storage on 2026-02-03. Pinning minimumTlsVersion to TLS1_2 documents the requirement and keeps Azure Policy fe83a0eb compliant. An explicit TLS1_0 or TLS1_1 is Medium. An omitted property is Low, because the platform already refuses those versions for blob, queue, and table. Confirm Azure Files separately. Storage does not let you set a minimum of TLS 1.3; 1.2 is the pin."
+              },
+              "helpUri": "https://learn.microsoft.com/en-us/azure/storage/common/transport-layer-security-configure-migrate-to-tls2",
+              "help": {
+                "text": "Set properties.minimumTlsVersion to TLS1_2."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "properties": {
+                "category": "Storage",
+                "bundle": false,
+                "includeInScore": true
+              }
+            },
+            {
+              "id": "AZR-ST-003",
+              "name": "AZR-ST-003",
+              "shortDescription": {
+                "text": "Storage must disable blob public access"
+              },
+              "fullDescription": {
+                "text": "allowBlobPublicAccess lets containers be configured for anonymous read. From apiVersion 2023-05-01 the platform default is false, so an omitted property passes. Older api versions fail when the property is omitted. An explicit true fails."
+              },
+              "helpUri": "https://learn.microsoft.com/en-us/azure/storage/blobs/anonymous-read-access-prevent",
+              "help": {
+                "text": "Set properties.allowBlobPublicAccess to false."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "category": "Storage",
+                "bundle": false,
+                "includeInScore": true
+              }
+            },
+            {
+              "id": "AZR-ST-004",
+              "name": "AZR-ST-004",
+              "shortDescription": {
+                "text": "Storage must disable shared key authorization"
+              },
+              "fullDescription": {
+                "text": "Shared Key is a long-lived account secret. Microsoft documents disabling it so clients use Microsoft Entra ID instead."
+              },
+              "helpUri": "https://learn.microsoft.com/en-us/azure/storage/common/shared-key-authorization-prevent",
+              "help": {
+                "text": "Set properties.allowSharedKeyAccess to false after clients use Microsoft Entra ID or a user-delegation SAS."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "properties": {
+                "category": "Storage",
+                "bundle": false,
+                "includeInScore": true
+              }
+            },
+            {
+              "id": "AZR-ST-005",
+              "name": "AZR-ST-005",
+              "shortDescription": {
+                "text": "Storage must use Disabled, SecuredByPerimeter, or a deny firewall"
+              },
+              "fullDescription": {
+                "text": "A storage account passes when publicNetworkAccess is Disabled or SecuredByPerimeter, or when networkAcls.defaultAction is Deny. An open default is a public data plane."
+              },
+              "helpUri": "https://learn.microsoft.com/en-us/azure/storage/common/storage-network-security",
+              "help": {
+                "text": "Set publicNetworkAccess to Disabled and add a private endpoint, or set networkAcls.defaultAction to Deny and allow only the networks you need."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "category": "Storage",
+                "bundle": false,
+                "includeInScore": true
+              }
+            },
+            {
+              "id": "AZR-NAME-001",
+              "name": "AZR-NAME-001",
+              "shortDescription": {
+                "text": "Resource names must follow the naming profile"
+              },
+              "fullDescription": {
+                "text": "Default profile uses the Cloud Adoption Framework abbreviation and the component order abbreviation-workload-environment-region-instance, with a 3-digit instance. Storage accounts and container registries concatenate the same components because those names cannot contain hyphens. Microsoft\u2019s own examples are sometimes shorter (an NSG example is nsg-weballow-001); send options.naming.pattern to match your convention. Unresolved ARM expressions are reported at Info until the template is compiled. A missing name is Unknown rather than a naming failure."
+              },
+              "helpUri": "https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ready/azure-best-practices/resource-naming",
+              "help": {
+                "text": "Rename the resource to the profile, or pass options.naming with pattern, workload, environment, region, and abbreviation overrides. Abbreviation list: https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ready/azure-best-practices/resource-abbreviations"
+              },
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "properties": {
+                "category": "Naming",
+                "bundle": false,
+                "includeInScore": false
+              }
+            },
+            {
+              "id": "AZR-TAG-001",
+              "name": "AZR-TAG-001",
+              "shortDescription": {
+                "text": "Required tags must be present"
+              },
+              "fullDescription": {
+                "text": "Checks top-level resources for the tag names in options.requiredTags. The product default is Environment and Owner, which matches examples in the CAF tagging guidance and is not a platform requirement. Send an empty list to skip the rule. Child and extension resources are not tagged by this rule."
+              },
+              "helpUri": "https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ready/azure-best-practices/resource-tagging",
+              "help": {
+                "text": "Add every required tag with a non-empty value. Tag names are compared case-insensitively."
+              },
+              "defaultConfiguration": {
+                "level": "note"
+              },
+              "properties": {
+                "category": "Tags",
+                "bundle": false,
+                "includeInScore": false
+              }
+            },
+            {
+              "id": "AZR-BUNDLE-003",
+              "name": "AZR-BUNDLE-003",
+              "shortDescription": {
+                "text": "Key Vault must meet the private baseline"
+              },
+              "fullDescription": {
+                "text": "Rollup of the private Key Vault baseline: soft delete is not disabled, purge protection is on, Azure RBAC is on, and a private endpoint targets the vault. Individual rules still report each gap. This rollup is excluded from the compliance score so the same gap is not counted twice."
+              },
+              "helpUri": "https://learn.microsoft.com/en-us/azure/key-vault/general/private-link-service",
+              "help": {
+                "text": "Set enableSoftDelete to true (or omit it), enablePurgeProtection to true, enableRbacAuthorization to true, and add a private endpoint plus privatelink.vaultcore.azure.net."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "properties": {
+                "category": "Key Vault",
+                "bundle": true,
+                "includeInScore": false
+              }
+            },
+            {
+              "id": "AZR-DIAG-001",
+              "name": "AZR-DIAG-001",
+              "shortDescription": {
+                "text": "Diagnostic settings must be present"
+              },
+              "fullDescription": {
+                "text": "For a fixed set of resource types, the submission must include a diagnostic setting scoped to the resource (extension type \u2026/providers/diagnosticSettings, or Microsoft.Insights/diagnosticSettings with scope). A setting that explicitly disables every log and metric does not count."
+              },
+              "helpUri": "https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/diagnostic-settings",
+              "help": {
+                "text": "Add a diagnostic setting that enables at least one log or metric category and sends it to Log Analytics, a storage account, or an event hub."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "properties": {
+                "category": "Monitoring",
+                "bundle": false,
+                "includeInScore": false
+              }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "AZR-BUNDLE-003",
+          "level": "error",
+          "message": {
+            "text": "kvlines001 private baseline is incomplete: soft delete is explicitly disabled; purge protection; Azure RBAC authorization; a private endpoint that targets this vault. Remediation: Set enableSoftDelete to true (or omit it), enablePurgeProtection to true, enableRbacAuthorization to true, and add a private endpoint plus privatelink.vaultcore.azure.net."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "kvlines001",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.KeyVault/vaults/kvlines001",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "High",
+            "outcome": "Fail",
+            "templatePointer": "/resources/4"
+          }
+        },
+        {
+          "ruleId": "AZR-KV-001",
+          "level": "error",
+          "message": {
+            "text": "kvlines001: enableSoftDelete is false. Remediation: Remove enableSoftDelete or set it to true. Soft delete cannot be disabled on vaults created with current API versions."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "kvlines001",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.KeyVault/vaults/kvlines001",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "High",
+            "outcome": "Fail",
+            "templatePointer": "/resources/4"
+          }
+        },
+        {
+          "ruleId": "AZR-KV-002",
+          "level": "error",
+          "message": {
+            "text": "kvlines001: enablePurgeProtection is not set (platform default is not the secure value); expected true. Remediation: Set properties.enablePurgeProtection to true. Plan the vault name carefully: purge protection cannot be turned off once enabled."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "kvlines001",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.KeyVault/vaults/kvlines001",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "High",
+            "outcome": "Fail",
+            "templatePointer": "/resources/4"
+          }
+        },
+        {
+          "ruleId": "AZR-KV-003",
+          "level": "error",
+          "message": {
+            "text": "kvlines001: enableRbacAuthorization is not set (platform default is access policies). Remediation: Set properties.enableRbacAuthorization to true and grant data-plane roles (for example Key Vault Secrets User) instead of access policies."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "kvlines001",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.KeyVault/vaults/kvlines001",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "High",
+            "outcome": "Fail",
+            "templatePointer": "/resources/4"
+          }
+        },
+        {
+          "ruleId": "AZR-KV-004",
+          "level": "error",
+          "message": {
+            "text": "kvlines001: publicNetworkAccess is not set (platform default is Enabled). Set it to Disabled or SecuredByPerimeter. Remediation: Set properties.publicNetworkAccess to Disabled and add a private endpoint (see AZR-BUNDLE-001). SecuredByPerimeter is also accepted. A firewall-only vault (public network left Enabled) does not pass this rule."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "kvlines001",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.KeyVault/vaults/kvlines001",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "High",
+            "outcome": "Fail",
+            "templatePointer": "/resources/4"
+          }
+        },
+        {
+          "ruleId": "AZR-ST-001",
+          "level": "error",
+          "message": {
+            "text": "stfirstlines: supportsHttpsTrafficOnly is false; expected true. Remediation: Set properties.supportsHttpsTrafficOnly to true."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stfirstlines",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stfirstlines",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "High",
+            "outcome": "Fail",
+            "templatePointer": "/resources/1"
+          }
+        },
+        {
+          "ruleId": "AZR-ST-003",
+          "level": "error",
+          "message": {
+            "text": "stfirstlines: allowBlobPublicAccess is not set (platform default is not the secure value); expected false. Remediation: Set properties.allowBlobPublicAccess to false."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stfirstlines",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stfirstlines",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "High",
+            "outcome": "Fail",
+            "templatePointer": "/resources/1"
+          }
+        },
+        {
+          "ruleId": "AZR-ST-003",
+          "level": "error",
+          "message": {
+            "text": "stloopa: allowBlobPublicAccess is true; expected false. Remediation: Set properties.allowBlobPublicAccess to false."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stloopa",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stloopa",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "High",
+            "outcome": "Fail",
+            "templatePointer": "/resources/3"
+          }
+        },
+        {
+          "ruleId": "AZR-ST-003",
+          "level": "error",
+          "message": {
+            "text": "stloopb: allowBlobPublicAccess is true; expected false. Remediation: Set properties.allowBlobPublicAccess to false."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stloopb",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stloopb",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "High",
+            "outcome": "Fail",
+            "templatePointer": "/resources/3"
+          }
+        },
+        {
+          "ruleId": "AZR-ST-003",
+          "level": "error",
+          "message": {
+            "text": "stseconddev: allowBlobPublicAccess is not set (platform default is not the secure value); expected false. Remediation: Set properties.allowBlobPublicAccess to false."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stseconddev",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stseconddev",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "High",
+            "outcome": "Fail",
+            "templatePointer": "/resources/2"
+          }
+        },
+        {
+          "ruleId": "AZR-ST-003",
+          "level": "error",
+          "message": {
+            "text": "stthirdlines: allowBlobPublicAccess is true; expected false. Remediation: Set properties.allowBlobPublicAccess to false."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stthirdlines",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stthirdlines",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "High",
+            "outcome": "Fail",
+            "templatePointer": "/resources/5"
+          }
+        },
+        {
+          "ruleId": "AZR-ST-005",
+          "level": "error",
+          "message": {
+            "text": "stfirstlines: publicNetworkAccess is not set and networkAcls.defaultAction is not Deny. Set publicNetworkAccess to Disabled or SecuredByPerimeter, or set networkAcls.defaultAction to Deny. Remediation: Set publicNetworkAccess to Disabled and add a private endpoint, or set networkAcls.defaultAction to Deny and allow only the networks you need."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stfirstlines",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stfirstlines",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "High",
+            "outcome": "Fail",
+            "templatePointer": "/resources/1"
+          }
+        },
+        {
+          "ruleId": "AZR-ST-005",
+          "level": "error",
+          "message": {
+            "text": "stloopa: publicNetworkAccess is not set and networkAcls.defaultAction is not Deny. Set publicNetworkAccess to Disabled or SecuredByPerimeter, or set networkAcls.defaultAction to Deny. Remediation: Set publicNetworkAccess to Disabled and add a private endpoint, or set networkAcls.defaultAction to Deny and allow only the networks you need."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stloopa",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stloopa",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "High",
+            "outcome": "Fail",
+            "templatePointer": "/resources/3"
+          }
+        },
+        {
+          "ruleId": "AZR-ST-005",
+          "level": "error",
+          "message": {
+            "text": "stloopb: publicNetworkAccess is not set and networkAcls.defaultAction is not Deny. Set publicNetworkAccess to Disabled or SecuredByPerimeter, or set networkAcls.defaultAction to Deny. Remediation: Set publicNetworkAccess to Disabled and add a private endpoint, or set networkAcls.defaultAction to Deny and allow only the networks you need."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stloopb",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stloopb",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "High",
+            "outcome": "Fail",
+            "templatePointer": "/resources/3"
+          }
+        },
+        {
+          "ruleId": "AZR-ST-005",
+          "level": "error",
+          "message": {
+            "text": "stseconddev: publicNetworkAccess is not set and networkAcls.defaultAction is not Deny. Set publicNetworkAccess to Disabled or SecuredByPerimeter, or set networkAcls.defaultAction to Deny. Remediation: Set publicNetworkAccess to Disabled and add a private endpoint, or set networkAcls.defaultAction to Deny and allow only the networks you need."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stseconddev",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stseconddev",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "High",
+            "outcome": "Fail",
+            "templatePointer": "/resources/2"
+          }
+        },
+        {
+          "ruleId": "AZR-ST-005",
+          "level": "error",
+          "message": {
+            "text": "stthirdlines: publicNetworkAccess is not set and networkAcls.defaultAction is not Deny. Set publicNetworkAccess to Disabled or SecuredByPerimeter, or set networkAcls.defaultAction to Deny. Remediation: Set publicNetworkAccess to Disabled and add a private endpoint, or set networkAcls.defaultAction to Deny and allow only the networks you need."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stthirdlines",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stthirdlines",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "High",
+            "outcome": "Fail",
+            "templatePointer": "/resources/5"
+          }
+        },
+        {
+          "ruleId": "AZR-DIAG-001",
+          "level": "warning",
+          "message": {
+            "text": "kvlines001 has no diagnostic setting in this submission. Remediation: Add a diagnostic setting that enables at least one log or metric category and sends it to Log Analytics, a storage account, or an event hub."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "kvlines001",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.KeyVault/vaults/kvlines001",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Medium",
+            "outcome": "Fail",
+            "templatePointer": "/resources/4"
+          }
+        },
+        {
+          "ruleId": "AZR-DIAG-001",
+          "level": "warning",
+          "message": {
+            "text": "stfirstlines has no diagnostic setting in this submission. Remediation: Add a diagnostic setting that enables at least one log or metric category and sends it to Log Analytics, a storage account, or an event hub."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stfirstlines",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stfirstlines",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Medium",
+            "outcome": "Fail",
+            "templatePointer": "/resources/1"
+          }
+        },
+        {
+          "ruleId": "AZR-DIAG-001",
+          "level": "warning",
+          "message": {
+            "text": "stloopa has no diagnostic setting in this submission. Remediation: Add a diagnostic setting that enables at least one log or metric category and sends it to Log Analytics, a storage account, or an event hub."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stloopa",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stloopa",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Medium",
+            "outcome": "Fail",
+            "templatePointer": "/resources/3"
+          }
+        },
+        {
+          "ruleId": "AZR-DIAG-001",
+          "level": "warning",
+          "message": {
+            "text": "stloopb has no diagnostic setting in this submission. Remediation: Add a diagnostic setting that enables at least one log or metric category and sends it to Log Analytics, a storage account, or an event hub."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stloopb",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stloopb",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Medium",
+            "outcome": "Fail",
+            "templatePointer": "/resources/3"
+          }
+        },
+        {
+          "ruleId": "AZR-DIAG-001",
+          "level": "warning",
+          "message": {
+            "text": "stseconddev has no diagnostic setting in this submission. Remediation: Add a diagnostic setting that enables at least one log or metric category and sends it to Log Analytics, a storage account, or an event hub."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stseconddev",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stseconddev",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Medium",
+            "outcome": "Fail",
+            "templatePointer": "/resources/2"
+          }
+        },
+        {
+          "ruleId": "AZR-DIAG-001",
+          "level": "warning",
+          "message": {
+            "text": "stthirdlines has no diagnostic setting in this submission. Remediation: Add a diagnostic setting that enables at least one log or metric category and sends it to Log Analytics, a storage account, or an event hub."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stthirdlines",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stthirdlines",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Medium",
+            "outcome": "Fail",
+            "templatePointer": "/resources/5"
+          }
+        },
+        {
+          "ruleId": "AZR-ST-002",
+          "level": "warning",
+          "message": {
+            "text": "stseconddev: minimum TLS is \u0027TLS1_0\u0027. Set it to 1.2 or higher. Remediation: Set properties.minimumTlsVersion to TLS1_2."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stseconddev",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stseconddev",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Medium",
+            "outcome": "Fail",
+            "templatePointer": "/resources/2"
+          }
+        },
+        {
+          "ruleId": "AZR-ST-004",
+          "level": "warning",
+          "message": {
+            "text": "stfirstlines: allowSharedKeyAccess is not set (platform default is not the secure value); expected false. Remediation: Set properties.allowSharedKeyAccess to false after clients use Microsoft Entra ID or a user-delegation SAS."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stfirstlines",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stfirstlines",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Medium",
+            "outcome": "Fail",
+            "templatePointer": "/resources/1"
+          }
+        },
+        {
+          "ruleId": "AZR-ST-004",
+          "level": "warning",
+          "message": {
+            "text": "stloopa: allowSharedKeyAccess is not set (platform default is not the secure value); expected false. Remediation: Set properties.allowSharedKeyAccess to false after clients use Microsoft Entra ID or a user-delegation SAS."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stloopa",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stloopa",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Medium",
+            "outcome": "Fail",
+            "templatePointer": "/resources/3"
+          }
+        },
+        {
+          "ruleId": "AZR-ST-004",
+          "level": "warning",
+          "message": {
+            "text": "stloopb: allowSharedKeyAccess is not set (platform default is not the secure value); expected false. Remediation: Set properties.allowSharedKeyAccess to false after clients use Microsoft Entra ID or a user-delegation SAS."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stloopb",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stloopb",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Medium",
+            "outcome": "Fail",
+            "templatePointer": "/resources/3"
+          }
+        },
+        {
+          "ruleId": "AZR-ST-004",
+          "level": "warning",
+          "message": {
+            "text": "stseconddev: allowSharedKeyAccess is not set (platform default is not the secure value); expected false. Remediation: Set properties.allowSharedKeyAccess to false after clients use Microsoft Entra ID or a user-delegation SAS."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stseconddev",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stseconddev",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Medium",
+            "outcome": "Fail",
+            "templatePointer": "/resources/2"
+          }
+        },
+        {
+          "ruleId": "AZR-ST-004",
+          "level": "warning",
+          "message": {
+            "text": "stthirdlines: allowSharedKeyAccess is not set (platform default is not the secure value); expected false. Remediation: Set properties.allowSharedKeyAccess to false after clients use Microsoft Entra ID or a user-delegation SAS."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stthirdlines",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stthirdlines",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Medium",
+            "outcome": "Fail",
+            "templatePointer": "/resources/5"
+          }
+        },
+        {
+          "ruleId": "AZR-NAME-001",
+          "level": "note",
+          "message": {
+            "text": "Name \u0027kvlines001\u0027 does not match CAF profile \u0027kv-\u003Cworkload\u003E-\u003Cenv\u003E-\u003Cregion\u003E-nnn\u0027 (example: kv-app-prod-eus-001). Remediation: Rename the resource to the profile, or pass options.naming with pattern, workload, environment, region, and abbreviation overrides. Abbreviation list: https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ready/azure-best-practices/resource-abbreviations"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "kvlines001",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.KeyVault/vaults/kvlines001",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Low",
+            "outcome": "Fail",
+            "templatePointer": "/resources/4"
+          }
+        },
+        {
+          "ruleId": "AZR-NAME-001",
+          "level": "note",
+          "message": {
+            "text": "Name \u0027stfirstlines\u0027 does not match CAF profile \u0027st\u003Cworkload\u003E\u003Cenv\u003E\u003Cregion\u003Ennn\u0027 (example: stappprodeus001). Remediation: Rename the resource to the profile, or pass options.naming with pattern, workload, environment, region, and abbreviation overrides. Abbreviation list: https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ready/azure-best-practices/resource-abbreviations"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stfirstlines",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stfirstlines",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Low",
+            "outcome": "Fail",
+            "templatePointer": "/resources/1"
+          }
+        },
+        {
+          "ruleId": "AZR-NAME-001",
+          "level": "note",
+          "message": {
+            "text": "Name \u0027stloopa\u0027 does not match CAF profile \u0027st\u003Cworkload\u003E\u003Cenv\u003E\u003Cregion\u003Ennn\u0027 (example: stappprodeus001). Remediation: Rename the resource to the profile, or pass options.naming with pattern, workload, environment, region, and abbreviation overrides. Abbreviation list: https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ready/azure-best-practices/resource-abbreviations"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stloopa",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stloopa",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Low",
+            "outcome": "Fail",
+            "templatePointer": "/resources/3"
+          }
+        },
+        {
+          "ruleId": "AZR-NAME-001",
+          "level": "note",
+          "message": {
+            "text": "Name \u0027stloopb\u0027 does not match CAF profile \u0027st\u003Cworkload\u003E\u003Cenv\u003E\u003Cregion\u003Ennn\u0027 (example: stappprodeus001). Remediation: Rename the resource to the profile, or pass options.naming with pattern, workload, environment, region, and abbreviation overrides. Abbreviation list: https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ready/azure-best-practices/resource-abbreviations"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stloopb",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stloopb",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Low",
+            "outcome": "Fail",
+            "templatePointer": "/resources/3"
+          }
+        },
+        {
+          "ruleId": "AZR-NAME-001",
+          "level": "note",
+          "message": {
+            "text": "Name \u0027stseconddev\u0027 does not match CAF profile \u0027st\u003Cworkload\u003E\u003Cenv\u003E\u003Cregion\u003Ennn\u0027 (example: stappprodeus001). Remediation: Rename the resource to the profile, or pass options.naming with pattern, workload, environment, region, and abbreviation overrides. Abbreviation list: https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ready/azure-best-practices/resource-abbreviations"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stseconddev",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stseconddev",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Low",
+            "outcome": "Fail",
+            "templatePointer": "/resources/2"
+          }
+        },
+        {
+          "ruleId": "AZR-NAME-001",
+          "level": "note",
+          "message": {
+            "text": "Name \u0027stthirdlines\u0027 does not match CAF profile \u0027st\u003Cworkload\u003E\u003Cenv\u003E\u003Cregion\u003Ennn\u0027 (example: stappprodeus001). Remediation: Rename the resource to the profile, or pass options.naming with pattern, workload, environment, region, and abbreviation overrides. Abbreviation list: https://learn.microsoft.com/en-us/azure/cloud-adoption-framework/ready/azure-best-practices/resource-abbreviations"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stthirdlines",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stthirdlines",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Low",
+            "outcome": "Fail",
+            "templatePointer": "/resources/5"
+          }
+        },
+        {
+          "ruleId": "AZR-ST-002",
+          "level": "note",
+          "message": {
+            "text": "stfirstlines: minimum TLS is missing. Set it to 1.2 or higher. Remediation: Set properties.minimumTlsVersion to TLS1_2."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stfirstlines",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stfirstlines",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Low",
+            "outcome": "Fail",
+            "templatePointer": "/resources/1"
+          }
+        },
+        {
+          "ruleId": "AZR-ST-002",
+          "level": "note",
+          "message": {
+            "text": "stloopa: minimum TLS is missing. Set it to 1.2 or higher. Remediation: Set properties.minimumTlsVersion to TLS1_2."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stloopa",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stloopa",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Low",
+            "outcome": "Fail",
+            "templatePointer": "/resources/3"
+          }
+        },
+        {
+          "ruleId": "AZR-ST-002",
+          "level": "note",
+          "message": {
+            "text": "stloopb: minimum TLS is missing. Set it to 1.2 or higher. Remediation: Set properties.minimumTlsVersion to TLS1_2."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stloopb",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stloopb",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Low",
+            "outcome": "Fail",
+            "templatePointer": "/resources/3"
+          }
+        },
+        {
+          "ruleId": "AZR-ST-002",
+          "level": "note",
+          "message": {
+            "text": "stthirdlines: minimum TLS is missing. Set it to 1.2 or higher. Remediation: Set properties.minimumTlsVersion to TLS1_2."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stthirdlines",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stthirdlines",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Low",
+            "outcome": "Fail",
+            "templatePointer": "/resources/5"
+          }
+        },
+        {
+          "ruleId": "AZR-TAG-001",
+          "level": "note",
+          "message": {
+            "text": "kvlines001 is missing tag(s): Environment, Owner. Remediation: Add every required tag with a non-empty value. Tag names are compared case-insensitively."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "kvlines001",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.KeyVault/vaults/kvlines001",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Low",
+            "outcome": "Fail",
+            "templatePointer": "/resources/4"
+          }
+        },
+        {
+          "ruleId": "AZR-TAG-001",
+          "level": "note",
+          "message": {
+            "text": "stfirstlines is missing tag(s): Environment, Owner. Remediation: Add every required tag with a non-empty value. Tag names are compared case-insensitively."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stfirstlines",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stfirstlines",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Low",
+            "outcome": "Fail",
+            "templatePointer": "/resources/1"
+          }
+        },
+        {
+          "ruleId": "AZR-TAG-001",
+          "level": "note",
+          "message": {
+            "text": "stloopa is missing tag(s): Environment, Owner. Remediation: Add every required tag with a non-empty value. Tag names are compared case-insensitively."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stloopa",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stloopa",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Low",
+            "outcome": "Fail",
+            "templatePointer": "/resources/3"
+          }
+        },
+        {
+          "ruleId": "AZR-TAG-001",
+          "level": "note",
+          "message": {
+            "text": "stloopb is missing tag(s): Environment, Owner. Remediation: Add every required tag with a non-empty value. Tag names are compared case-insensitively."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stloopb",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stloopb",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Low",
+            "outcome": "Fail",
+            "templatePointer": "/resources/3"
+          }
+        },
+        {
+          "ruleId": "AZR-TAG-001",
+          "level": "note",
+          "message": {
+            "text": "stseconddev is missing tag(s): Environment, Owner. Remediation: Add every required tag with a non-empty value. Tag names are compared case-insensitively."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stseconddev",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stseconddev",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Low",
+            "outcome": "Fail",
+            "templatePointer": "/resources/2"
+          }
+        },
+        {
+          "ruleId": "AZR-TAG-001",
+          "level": "note",
+          "message": {
+            "text": "stthirdlines is missing tag(s): Environment, Owner. Remediation: Add every required tag with a non-empty value. Tag names are compared case-insensitively."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "infra/several.bicep"
+                },
+                "region": {
+                  "startLine": 1
+                }
+              },
+              "logicalLocations": [
+                {
+                  "name": "stthirdlines",
+                  "fullyQualifiedName": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/example-rg/providers/Microsoft.Storage/storageAccounts/stthirdlines",
+                  "kind": "resource"
+                }
+              ]
+            }
+          ],
+          "properties": {
+            "severity": "Low",
+            "outcome": "Fail",
+            "templatePointer": "/resources/5"
+          }
+        }
+      ],
+      "properties": {
+        "complianceScore": 14,
+        "reportId": "b5e81184fa73485eb4efed69c82e0213",
+        "privacy": "Stateless. The template was evaluated in memory and discarded. Our servers do not store submitted templates, parameters, or outputs. RapidAPI\u0027s gateway may log requests under RapidAPI\u0027s terms.",
+        "governanceScore": 0,
+        "severityCounts": {
+          "complianceScore": 14,
+          "status": "fail",
+          "scoreFormula": "complianceScore is the security score: round(100 * passedChecks / applicableChecks). A check is one security rule applied to one resource. applicableChecks counts passed and failed security checks. Unevaluable ARM expressions are outcome unknown: they are reported at Info, excluded from applicableChecks, and do not lower the score. A rule that throws is an Error finding and does not lower the score. Governance rules (AZR-NAME-001, AZR-TAG-001, AZR-DIAG-001) are reported on governanceScore and excluded from complianceScore. Rollup rule AZR-BUNDLE-003 is reported and excluded from both scores. Score is independent of severityThreshold; that option only hides findings below the threshold. Status is fail when failedChecks is greater than zero, incomplete when failedChecks is zero and unknownChecks is greater than zero, otherwise pass.",
+          "governanceScore": 0,
+          "governanceChecks": 18,
+          "governancePassed": 0,
+          "governanceFailed": 18,
+          "applicableChecks": 29,
+          "passedChecks": 4,
+          "failedChecks": 25,
+          "unknownChecks": 0,
+          "resourceCount": 7,
+          "findingCount": 44,
+          "suppressedByThreshold": 0,
+          "bySeverity": {
+            "critical": 0,
+            "high": 16,
+            "medium": 12,
+            "low": 16,
+            "info": 0
+          },
+          "rules": [
+            {
+              "ruleId": "AZR-KV-001",
+              "status": "fail",
+              "checks": 1,
+              "passed": 0,
+              "failed": 1,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-KV-002",
+              "status": "fail",
+              "checks": 1,
+              "passed": 0,
+              "failed": 1,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-KV-003",
+              "status": "fail",
+              "checks": 1,
+              "passed": 0,
+              "failed": 1,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-KV-004",
+              "status": "fail",
+              "checks": 1,
+              "passed": 0,
+              "failed": 1,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-ST-001",
+              "status": "fail",
+              "checks": 5,
+              "passed": 4,
+              "failed": 1,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-ST-002",
+              "status": "fail",
+              "checks": 5,
+              "passed": 0,
+              "failed": 5,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-ST-003",
+              "status": "fail",
+              "checks": 5,
+              "passed": 0,
+              "failed": 5,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-ST-004",
+              "status": "fail",
+              "checks": 5,
+              "passed": 0,
+              "failed": 5,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-ST-005",
+              "status": "fail",
+              "checks": 5,
+              "passed": 0,
+              "failed": 5,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-WEB-001",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-WEB-002",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-WEB-003",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-WEB-004",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-WEB-005",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-SQL-001",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-SQL-002",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-SQL-003",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-SQL-004",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-COSMOS-001",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-COSMOS-002",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-MSG-001",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-MSG-002",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-MSG-003",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-REDIS-001",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-REDIS-002",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-ACR-001",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-ACR-002",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-AKS-001",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-AKS-002",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-AKS-003",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-AKS-004",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-PG-001",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-NSG-001",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-NAME-001",
+              "status": "fail",
+              "checks": 6,
+              "passed": 0,
+              "failed": 6,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-TAG-001",
+              "status": "fail",
+              "checks": 6,
+              "passed": 0,
+              "failed": 6,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-BUNDLE-001",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-BUNDLE-002",
+              "status": "notApplicable",
+              "checks": 0,
+              "passed": 0,
+              "failed": 0,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-BUNDLE-003",
+              "status": "fail",
+              "checks": 1,
+              "passed": 0,
+              "failed": 1,
+              "unknown": 0
+            },
+            {
+              "ruleId": "AZR-DIAG-001",
+              "status": "fail",
+              "checks": 6,
+              "passed": 0,
+              "failed": 6,
+              "unknown": 0
+            }
+          ],
+          "inputKind": "template"
+        }
+      }
+    }
+  ]
+}

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- SARIF alerts land on the line where the resource is declared, for ARM JSON and Bicep, instead of line 1. The action reads `properties.templatePointer` from the API result (azcheck-api PR #10) and resolves it against the template file. Ambiguous Bicep matches, resources inside nested deployments (shown on the deployment or module line), and older API responses fall back as described in the README. If mapping fails the scan still succeeds and logs a warning.
+
 ## 1.0.0 - Unreleased
 
 ### Added

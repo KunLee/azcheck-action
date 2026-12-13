@@ -7,8 +7,8 @@
     "node": ">=20"
   },
   "scripts": {
-    "lint": "node --check src/index.js && node --check src/azcheck.js && node --check test/azcheck.test.js && node --check test/mocked-api.js",
-    "test": "node --test test/azcheck.test.js",
+    "lint": "node --check src/index.js && node --check src/azcheck.js && node --check src/lines.js && node --check test/azcheck.test.js && node --check test/lines.test.js && node --check test/mocked-api.js",
+    "test": "node --test test/azcheck.test.js test/lines.test.js",
     "test:self": "node test/mocked-api.js"
   }
 }

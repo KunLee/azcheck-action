@@ -6,6 +6,7 @@ const fsSync = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
+const { applyLineLocations } = require('./lines');
 
 const BICEP_VERSION = '0.49.2';
 // SHA256 of the official v0.49.2 release assets from Azure/bicep.
@@ -1207,6 +1208,17 @@ async function scan(env, deps, key, log) {
       });
       const scores = readSarifScores(sarif);
       const rewritten = rewriteSarifUris(sarif, pair.template.rel);
+      try {
+        const moved = applyLineLocations(rewritten, {
+          kind: pair.template.kind === 'bicep' ? 'bicep' : 'json',
+          sourceText: pair.template.kind === 'bicep' ? await readText(pair.template.full) : templateText,
+          compiledText: templateText,
+          wrapped: Boolean(parametersText),
+        });
+        if (moved > 0) log.info(`${pair.template.rel}: placed ${moved} finding${moved === 1 ? '' : 's'} on source lines`);
+      } catch (err) {
+        log.warn(`${pair.template.rel}: could not map findings to source lines, so alerts stay on line 1 (${redact(err.message || String(err), key)})`);
+      }
       sarifParts.push({ rel: pair.template.rel, sarif: rewritten });
       const row = {
         rel: pair.template.rel,

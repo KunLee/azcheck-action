@@ -121,6 +121,12 @@ Against the hosted API, each result includes `properties.severity` and `properti
 
 `runs[0].properties.notices` is kept on the merged SARIF as `{ uri, message }` and listed in the job summary.
 
+## Private-only templates and `AZR-BUNDLE-001`
+
+With the default `fail-on: high`, a template that sets `publicNetworkAccess` to `Disabled` on a covered service (Key Vault, Storage, and so on) fails the step with `AZR-BUNDLE-001` (High) unless a `Microsoft.Network/privateEndpoints` resource in the same template targets that service. The check cannot see a private endpoint that lives in another template, because the action sends each template on its own. Bicep modules are compiled into the template that references them, so an endpoint inside a module counts.
+
+To clear it, add a private endpoint for the service to the same template. `AZR-BUNDLE-002` then expects a private DNS zone group for the matching `privatelink.*` zone. If the endpoint is deliberately managed elsewhere, lower `fail-on` to `critical`, or to `none` to report without failing the step. That applies to every finding, because there is no per-rule ignore. The finding is still written to the SARIF file either way.
+
 ## Privacy
 
 Templates are processed in memory and are not stored by azcheck. The API reads the body, evaluates it, and discards it. RapidAPI gateway terms apply to traffic that passes through RapidAPI, which may log requests under those terms. This action does not print template bodies or parameter values. Do not point `api-host` at a server you do not trust.

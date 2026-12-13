@@ -22,4 +22,5 @@
 
 ### Docs
 
+- README note on `AZR-BUNDLE-001`: a template that disables public network access without a private endpoint in the same template fails the default `fail-on: high`, and how to clear it.
 - Note that the hosted API returns per-result severity and outcome (since 7 December 2026), so `fail-on: critical` and `fail-on: low` are exact against the hosted API. The conservative SARIF-level fallback remains documented for mocked or pre-#7 payloads.
